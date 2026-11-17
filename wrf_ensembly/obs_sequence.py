@@ -177,6 +177,7 @@ def obs_seq_to_nc(
     obs_seq: Path,
     nc: Path,
     binary_obs_sequence: bool = False,
+    binary_dir: Path | None = None,
 ) -> external.ExternalProcessResult:
     """
     Uses the `obs_seq_to_netcdf` program to convert the given obs_seq file to netcdf format
@@ -192,7 +193,11 @@ def obs_seq_to_nc(
     """
 
     # Locate executable
-    binary = dart_root / "models" / "wrf" / "work" / "obs_seq_to_netcdf"
+    binary = (
+        binary_dir / "obs_seq_to_netcdf"
+        if binary_dir
+        else dart_root / "models" / "wrf" / "work" / "obs_seq_to_netcdf"
+    )
     binary = binary.resolve()
     if not binary.exists():
         raise RuntimeError(f"obs_seq_to_netcdf binary not found at {binary}")
@@ -228,6 +233,13 @@ def obs_seq_to_nc(
                 "write_nml": "file",
             },
         }
+        # Reading RTTOV obs definitions also needs the sensor identifiers.
+        nml["obs_def_rttov_nml"] = {"rttov_sensor_db_file": "rttov_sensor_db.csv"}
+        (tmp_dir / "rttov_sensor_db.csv").write_text(
+            "name,platform,satellite,sensor,type,coefficient\n"
+            "MSG_3_SEVIRI,12,3,21,ir,rtcoef_msg_3_seviri.dat\n"
+            "MSG_4_SEVIRI,12,4,21,ir,rtcoef_msg_4_seviri.dat\n"
+        )
         fortran_namelists.write_namelist(nml, tmp_dir / "input.nml")
 
         # Call obs_seq_to_netcdf

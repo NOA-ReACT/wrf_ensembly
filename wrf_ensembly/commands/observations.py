@@ -5,6 +5,7 @@ Commands about handling observations in the context of an experiment (adding, re
 import concurrent
 import concurrent.futures
 import json
+import shutil
 import sys
 import time
 import traceback
@@ -92,7 +93,8 @@ def add(
                 exp.obs.trim_observation_file,
                 input_path=input_path,
                 output_path=output_path,
-                ignore_instrument_quantity_pairs=list(ignore_instrument_quantity_pairs) or None,
+                ignore_instrument_quantity_pairs=list(ignore_instrument_quantity_pairs)
+                or None,
             )
             for input_path, output_path in io_paths
         ]
@@ -220,12 +222,18 @@ def delete(experiment_path: Path, filename: str):
     default=False,
     help="Skip converting to DART obs_seq format, only write parquet files",
 )
+@click.option(
+    "--replace-base",
+    is_flag=True,
+    help="Explicitly replace original SEVIRI cycle observations",
+)
 @pass_experiment_path
 def prepare_cycles(
     experiment_path: Path,
     cycle: int | None = None,
     jobs: int | None = None,
     skip_dart: bool = False,
+    replace_base: bool = False,
 ):
     """
     Prepares observation files for each cycle by extracting relevant observations for that
@@ -258,6 +266,14 @@ def prepare_cycles(
         cycles = exp.cycles
 
     commands = []
+    bases = []
+    if exp.cfg.observations.seviri_errors.enabled and not skip_dart:
+        for c in cycles:
+            base = exp.paths.obs / f"cycle_{c.index:03d}.base.obs_seq"
+            if base.exists() and not replace_base:
+                raise click.ClickException(
+                    f"Original {base} exists; use --replace-base to replace it"
+                )
     for c in cycles:
         # Grab observations from duckDB
         cycle_obs = exp.obs.get_observations_for_cycle(c)
@@ -274,6 +290,9 @@ def prepare_cycles(
             continue
 
         output_path = exp.paths.obs / f"cycle_{c.index:03d}.obs_seq"
+        if exp.cfg.observations.seviri_errors.enabled:
+            bases.append((output_path, output_path.with_suffix(".base.obs_seq")))
+            output_path = output_path.with_suffix(".base.new.obs_seq")
         commands.append(
             observations.dart.convert_to_dart_obs_seq(
                 dart_path=exp.cfg.directories.dart_root,
@@ -294,10 +313,15 @@ def prepare_cycles(
         if res.returncode != 0:
             logger.error(f"Failed command: {res.command}")
             logger.error(res.output)
+            raise external.ExternalProcessFailed(res)
         else:
             logger.info(f"Converted observations for a cycle to {res.command[-1]}")
         logger.debug(res.output)
 
+    for final, base in bases:
+        staged = final.with_suffix(".base.new.obs_seq")
+        staged.replace(base)
+        shutil.copyfile(base, final)
     logger.info("Finished converting observations to DART obs_seq format")
 
 
@@ -763,3 +787,18 @@ def plot(
     fig.savefig(map_path, dpi=dpi, bbox_inches="tight", pad_inches=0.3)
     plt.close(fig)
     logger.info(f"Saved map plot to {map_path}")
+
+
+@observations_cli.command("update-errors")
+@click.option(
+    "--cycle", type=int, default=None, help="Cycle index (default: current cycle)"
+)
+@pass_experiment_path
+def update_errors(experiment_path: Path, cycle: int | None = None):
+    """Recalculate cloud-dependent errors from original observations and current priors."""
+    from wrf_ensembly.observations.seviri_errors import update_errors as update
+
+    exp = experiment.Experiment(experiment_path)
+    exp.set_dart_environment()
+    update(exp, exp.current_cycle_i if cycle is None else cycle)
+    logger.info("Updated SEVIRI error variances; original observations preserved")

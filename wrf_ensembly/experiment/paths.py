@@ -69,11 +69,17 @@ class ExperimentPaths:
         self.logs_slurm = self.logs / "slurm"
 
         # DART working directory
-        self.dart_work_dir = cfg.directories.dart_root / "models" / "wrf" / "work"
+        self.dart_work_dir = (
+            self.work / "dart"
+            if cfg.directories.dart_bin
+            else cfg.directories.dart_root / "models" / "wrf" / "work"
+        )
 
         # Scratch. `{{exp}}` lets a shared env config give every experiment its own
         # scratch tree, e.g. scratch_root = "/lus/.../scratch/{{exp}}"
-        self.scratch = expand_scratch_root(cfg.directories.scratch_root, cfg.metadata.name)
+        self.scratch = expand_scratch_root(
+            cfg.directories.scratch_root, cfg.metadata.name
+        )
         if not self.scratch.is_absolute():
             self.scratch = experiment_path / self.scratch
         self.scratch_forecasts = self.scratch / "forecasts"

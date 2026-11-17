@@ -1,0 +1,271 @@
+"""Prior-dependent WV errors; original observations remain the source on every run."""
+
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import pandas as pd
+from netCDF4 import Dataset, chartostring
+
+from wrf_ensembly.fortran_namelists import write_namelist
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def cloud_errors(observed, clear, cloudy, channels, cfg, base_variance):
+    """Eq. 2 predictor: absolute values FIRST, then average over members.
+
+    The bounded linear standard-deviation response is our approximation, not
+    the paper's empirically fitted polynomial. Existing error multipliers are
+    retained relative to the explicitly configured preparation sigma.
+    """
+    observed = np.asarray(observed, dtype=float)
+    clear, cloudy = np.asarray(clear), np.asarray(cloudy)
+    if (
+        clear.shape != cloudy.shape
+        or clear.ndim != 2
+        or clear.shape[1] != len(observed)
+    ):
+        raise ValueError("Forward operators must have shape (members, observations)")
+    if not all(np.isfinite(x).all() for x in (observed, clear, cloudy, base_variance)):
+        raise ValueError("Non-finite input to cloud error calculation")
+    if (np.asarray(base_variance) <= 0).any():
+        raise ValueError("Base error variances must be positive")
+    impact = ((np.abs(cloudy - clear) + np.abs(observed[None, :] - clear)) / 2).mean(
+        axis=0
+    )
+    sigma = np.empty(len(observed))
+    for channel in (5, 6):
+        selected = np.asarray(channels) == channel
+        bounds = cfg.channels[str(channel)]
+        sigma[selected] = bounds.minimum + (
+            bounds.maximum - bounds.minimum
+        ) * np.minimum(impact[selected] / bounds.saturation, 1.0)
+    if not np.isin(channels, [5, 6]).all():
+        raise ValueError("Only SEVIRI WV channels 5 and 6 supported")
+    sigma *= np.sqrt(base_variance) / cfg.preparation_sigma
+    return impact, sigma**2
+
+
+def _run(command, cwd):
+    result = subprocess.run(
+        [str(x) for x in command], cwd=cwd, capture_output=True, text=True
+    )
+    if result.returncode:
+        raise RuntimeError(
+            f"SEVIRI error diagnostic failed: {command}\n{result.stdout[-4000:]}\n{result.stderr[-2000:]}"
+        )
+
+
+def _inspect(helper, sequence, cwd, name):
+    output = cwd / f"{name}.csv"
+    _run([helper, "inspect", sequence, output], cwd)
+    return pd.read_csv(output)
+
+
+def update_errors(exp, cycle_index: int):
+    """Recompute from immutable base and current priors; publish atomically.
+
+    A failed member/forward operator aborts the caller, including the filter
+    hook. No previously adjusted sequence is accepted as the base.
+    """
+    cfg = exp.cfg.observations.seviri_errors
+    if not cfg.enabled:
+        raise ValueError("Enable observations.seviri_errors before updating errors")
+    binary_dir = exp.cfg.directories.dart_bin
+    if binary_dir is None:
+        raise ValueError("SEVIRI errors require directories.dart_bin")
+    helper = (binary_dir / "seviri_obs_errors").resolve()
+    pmo = (binary_dir / "perfect_model_obs").resolve()
+    for executable in (helper, pmo):
+        if not executable.is_file():
+            raise FileNotFoundError(executable)
+    stem = f"cycle_{cycle_index:03d}"
+    base = (exp.paths.obs / f"{stem}.base.obs_seq").resolve()
+    if not base.exists():
+        raise FileNotFoundError(
+            f"Missing original {base}; run observations prepare-cycles"
+        )
+    cycle = exp.cycles[cycle_index]
+    priors = [
+        (
+            exp.paths.scratch_forecasts_path(cycle_index, member)
+            / f"wrfout_d01_{cycle.end:%Y-%m-%d_%H:%M:%S}"
+        ).resolve()
+        for member in range(exp.cfg.assimilation.n_members)
+    ]
+    prior_hashes = []
+    for prior in priors:
+        with Dataset(prior) as ds:
+            if int(getattr(ds, "USE_THETA_M", 1)) != 0:
+                raise ValueError(
+                    f"{prior}: DART requires dry theta (USE_THETA_M=0); regenerate ICs"
+                )
+            timestamp = str(chartostring(ds.variables["Times"][:])[0])
+            if timestamp != cycle.end.strftime("%Y-%m-%d_%H:%M:%S"):
+                raise ValueError(f"Wrong prior time in {prior}: {timestamp}")
+        prior_hashes.append(sha256(prior))
+    base_hash = sha256(base)
+    nml = deepcopy(exp.cfg.dart_namelist)
+    for group in ("model_nml", "obs_def_rttov_nml", "perfect_model_obs_nml"):
+        if group not in nml:
+            raise ValueError(f"Missing complete dart_namelist.{group}")
+    extras = {}
+    for item in exp.cfg.extra_dart_files:
+        source = Path(item.source).resolve()
+        name = item.destination_name or source.name
+        if Path(name).name != name or name in {
+            "input.nml",
+            "wrfinput_d01",
+            "obs_seq.in",
+            "obs_seq.out",
+        }:
+            raise ValueError(f"Invalid diagnostic runtime filename: {name}")
+        extras[name] = source
+    provenance = {
+        "base_sha256": base_hash,
+        "implementation_sha256": sha256(Path(__file__)),
+        "priors": [{"path": str(p), "sha256": h} for p, h in zip(priors, prior_hashes)],
+        "executables": {str(p): sha256(p) for p in (helper, pmo)},
+        "extra_files": {str(p): sha256(p) for p in extras.values()},
+        "parameters": {
+            "preparation_sigma": cfg.preparation_sigma,
+            "channels": {k: vars(v) for k, v in cfg.channels.items()},
+        },
+        "dart_namelist": nml,
+        "predictor": "mean_members((abs(all-clear)+abs(observed-clear))/2)",
+        "response": "bounded linear sigma; existing preparation multipliers retained",
+    }
+    # Same filesystem as output for atomic replacement, removed even on failure.
+    with TemporaryDirectory(prefix=f".{stem}-errors-", dir=exp.paths.obs) as temporary:
+        work = Path(temporary).resolve()
+        # Helper needs only a small independent namelist and sensor definitions.
+        inspect_dir = work / "inspect"
+        inspect_dir.mkdir()
+        write_namelist(
+            {
+                "utilities_nml": {},
+                "obs_sequence_nml": {},
+                "obs_kind_nml": {},
+                "location_nml": {},
+                "obs_def_rttov_nml": nml["obs_def_rttov_nml"],
+            },
+            inspect_dir / "input.nml",
+        )
+        for name, source in extras.items():
+            (inspect_dir / name).symlink_to(source)
+        original = _inspect(helper, base, inspect_dir, "original")
+        if (original.qc != 0).any():
+            raise ValueError("Base contains nonzero QC; prepare good observations only")
+        identity = [
+            "index",
+            "kind",
+            "sat_id",
+            "channel",
+            "longitude",
+            "latitude",
+            "vertical",
+            "day",
+            "second",
+            "sat_az",
+            "sat_ze",
+        ]
+        predictions = {False: [], True: []}
+        for member, prior in enumerate(priors):
+            for cloudy in (False, True):
+                run = work / f"member_{member:03d}_{'all' if cloudy else 'clear'}"
+                run.mkdir()
+                for name, source in extras.items():
+                    (run / name).symlink_to(source)
+                (run / "wrfinput_d01").symlink_to(prior)
+                shutil.copyfile(base, run / "obs_seq.in")
+                local = deepcopy(nml)
+                local["perfect_model_obs_nml"].update(
+                    read_input_state_from_file=True,
+                    input_state_files=["wrfinput_d01"],
+                    single_file_in=False,
+                    write_output_state_to_file=False,
+                    obs_seq_in_file_name="obs_seq.in",
+                    obs_seq_out_file_name="obs_seq.out",
+                    init_time_days=-1,
+                    init_time_seconds=-1,
+                    async_=0,
+                    first_obs_days=-1,
+                    first_obs_seconds=-1,
+                    last_obs_days=-1,
+                    last_obs_seconds=-1,
+                )
+                # async is a Python keyword, but a literal DART namelist key.
+                local["perfect_model_obs_nml"].pop("async_", None)
+                local["perfect_model_obs_nml"]["async"] = 0
+                local["obs_def_rttov_nml"]["add_clouds"] = cloudy
+                write_namelist(local, run / "input.nml")
+                _run([pmo], run)
+                result = _inspect(helper, run / "obs_seq.out", run, "truth")
+                if not original[identity].equals(result[identity]):
+                    raise ValueError(
+                        "Forward operator changed observation identity/order"
+                    )
+                if (
+                    (result.qc != 0).any()
+                    or not np.isfinite(result.truth).all()
+                    or (result.truth <= 0).any()
+                ):
+                    raise ValueError(
+                        f"Invalid RTTOV truth/QC for member {member}, cloudy={cloudy}"
+                    )
+                predictions[cloudy].append(result.truth.to_numpy())
+        impact, variance = cloud_errors(
+            original.observed.to_numpy(),
+            predictions[False],
+            predictions[True],
+            original.channel.to_numpy(),
+            cfg,
+            original.variance.to_numpy(),
+        )
+        rows = work / "variances.txt"
+        rows.write_text("".join(f"{i+1} {v:.17g}\n" for i, v in enumerate(variance)))
+        staged = work / "updated.obs_seq"
+        _run([helper, "patch", base, staged, rows], inspect_dir)
+        checked = _inspect(helper, staged, inspect_dir, "checked")
+        if not original.drop(columns="variance").equals(
+            checked.drop(columns="variance")
+        ):
+            raise ValueError("Variance editor changed original observation contents")
+        if not np.allclose(checked.variance, variance, rtol=1e-12, atol=0):
+            raise ValueError("Variance editor did not preserve calculated variances")
+        if sha256(base) != base_hash or any(
+            sha256(p) != h for p, h in zip(priors, prior_hashes)
+        ):
+            raise RuntimeError(
+                "Original observations or priors changed during diagnostics"
+            )
+        diagnostic = original.copy()
+        diagnostic["cloud_impact_K"] = impact
+        diagnostic["updated_variance_K2"] = variance
+        for cloudy, arrays in predictions.items():
+            for member, values in enumerate(arrays):
+                diagnostic[f"{'all' if cloudy else 'clear'}_member_{member:03d}_K"] = (
+                    values
+                )
+        diagnostic.to_csv(work / "diagnostics.csv", index=False)
+        provenance["output_sha256"] = sha256(staged)
+        (work / "manifest.json").write_text(
+            json.dumps(provenance, indent=2, default=str) + "\n"
+        )
+        os.replace(work / "diagnostics.csv", exp.paths.obs / f"{stem}.errors.csv")
+        os.replace(work / "manifest.json", exp.paths.obs / f"{stem}.errors.json")
+        os.replace(staged, exp.paths.obs / f"{stem}.obs_seq")
+    return provenance

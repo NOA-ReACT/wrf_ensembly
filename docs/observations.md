@@ -852,3 +852,9 @@ units, DART read/write preservation and 10001-row export. The real reader and
 optional Satpy installation still require validation when native files arrive;
 no real satellite files were downloaded or observation experiment commands run
 as part of these checks.
+
+With cloud-dependent SEVIRI errors enabled, `prepare-cycles` also preserves
+`cycle_NNN.base.obs_seq`; replacing it requires `--replace-base`. After all
+priors exist, `observations update-errors --cycle N` evaluates the ensemble and
+writes variances. The same update runs automatically before `ensemble filter`.
+See [the SEVIRI interface](seviri-wv-interface.md) for units and rerun guarantees.

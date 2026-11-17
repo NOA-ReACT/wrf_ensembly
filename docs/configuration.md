@@ -862,3 +862,13 @@ ra_lw_physics = 4
 ```
 
 This configuration sets up a dust assimilation experiment with 20 ensemble members, running on a Lambert conformal conic projection grid over North Africa, with 6-hour assimilation cycles.
+
+### SEVIRI cloud-dependent errors
+
+`observations.seviri_errors.enabled` enables original-cycle preservation and the
+mandatory pre-filter error update. `preparation_sigma` (K) must match conversion
+uncertainty. `channels."5"` and `channels."6"` each accept `minimum`, `maximum`
+and `saturation` in kelvin. See [SEVIRI interface](seviri-wv-interface.md) for the
+predictor, bounded response, boundary multipliers, commands and runtime files.
+`directories.dart_bin` also selects retained filter/diagnostic executables and
+moves the DART runtime to the experiment's `work/dart`.

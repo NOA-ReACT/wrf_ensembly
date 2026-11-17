@@ -1194,6 +1194,8 @@ class ExperimentObservations:
     def convert_cycle_to_dart(self, cycle: CycleInformation):
         """Converts the observations for a given cycle to DART obs_seq format."""
 
+        if self.cfg.observations.seviri_errors.enabled:
+            raise ValueError("Use observations prepare-cycles to preserve original SEVIRI sequences")
         df = self.get_observations_for_cycle(cycle)
         if df is None or df.empty:
             logger.info(

@@ -1,0 +1,3 @@
+name,platform,satellite,sensor,type,coefficient
+MSG_3_SEVIRI,12,3,21,ir,rtcoef_msg_3_seviri.dat
+MSG_4_SEVIRI,12,4,21,ir,rtcoef_msg_4_seviri.dat

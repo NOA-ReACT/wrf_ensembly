@@ -478,13 +478,19 @@ class ThinningConfig:
 
     def __post_init__(self):
         if self.keep_every_n < 1:
-            raise ValueError(f"thinning keep_every_n must be >= 1, got {self.keep_every_n}")
+            raise ValueError(
+                f"thinning keep_every_n must be >= 1, got {self.keep_every_n}"
+            )
         for dim, stride in self.hoz_strides.items():
             if stride < 1:
-                raise ValueError(f"thinning hoz_strides.{dim} must be >= 1, got {stride}")
+                raise ValueError(
+                    f"thinning hoz_strides.{dim} must be >= 1, got {stride}"
+                )
         for dim, offset in self.hoz_offsets.items():
             if dim not in self.hoz_strides:
-                raise ValueError(f"thinning hoz_offsets.{dim} has no matching hoz_strides entry")
+                raise ValueError(
+                    f"thinning hoz_offsets.{dim} has no matching hoz_strides entry"
+                )
             if not 0 <= offset < self.hoz_strides[dim]:
                 raise ValueError(
                     f"thinning hoz_offsets.{dim} must be in [0, {self.hoz_strides[dim]}), got {offset}"
@@ -492,8 +498,47 @@ class ThinningConfig:
 
 
 @dataclass
+class SeviriErrorBounds:
+    minimum: float = 2.0
+    maximum: float = 6.6
+    saturation: float = 10.0
+
+    def __post_init__(self):
+        import math
+
+        if not all(
+            math.isfinite(x) for x in (self.minimum, self.maximum, self.saturation)
+        ) or not (0 < self.minimum <= self.maximum and self.saturation > 0):
+            raise ValueError(
+                "SEVIRI error bounds require 0 < minimum <= maximum and saturation > 0"
+            )
+
+
+@dataclass
+class SeviriErrorsConfig:
+    enabled: bool = False
+    preparation_sigma: float = 6.0
+    channels: dict[str, SeviriErrorBounds] = field(
+        default_factory=lambda: {
+            "5": SeviriErrorBounds(maximum=6.6),
+            "6": SeviriErrorBounds(maximum=10.3),
+        }
+    )
+
+    def __post_init__(self):
+        import math
+
+        if not math.isfinite(self.preparation_sigma) or self.preparation_sigma <= 0:
+            raise ValueError("preparation_sigma must be finite and positive")
+        if set(self.channels) != {"5", "6"}:
+            raise ValueError("SEVIRI errors need channels 5 and 6")
+
+
+@dataclass
 class ObservationsConfig:
     """Configuration related to observation preprocessing (mainly for the `observations preprocess-for-wrf` command)"""
+
+    seviri_errors: SeviriErrorsConfig = field(default_factory=SeviriErrorsConfig)
 
     instruments_to_assimilate: list[str] | None = None
     """Which instruments to assimilate. If None, all available instruments are used."""

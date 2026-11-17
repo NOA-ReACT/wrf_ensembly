@@ -174,6 +174,7 @@ class Experiment:
         """Prepare DART working directory by writing namelist and linking files"""
 
         dart_dir = self.paths.dart_work_dir
+        dart_dir.mkdir(parents=True, exist_ok=True)
 
         # input.nml is written from [dart_namelist] alone, so it must hold the whole namelist.
         # Catch the obvious cases here instead of letting filter fail on a partial file.
@@ -489,7 +490,11 @@ class Experiment:
         # so it is written last: a job that dies in between counts as not advanced.
         # The runtime goes on the last cycle's file only, since it is one run.
         for cycle_i in reversed(segment):
-            if cycle_i == segment[-1] and start_time is not None and end_time is not None:
+            if (
+                cycle_i == segment[-1]
+                and start_time is not None
+                and end_time is not None
+            ):
                 self.state.set_member_advanced(
                     cycle_i,
                     member_idx,
@@ -714,6 +719,10 @@ class Experiment:
             logger.error(f"No observation file found at {obs_file}, cannot run filter!")
             return False
 
+        if self.cfg.observations.seviri_errors.enabled:
+            from wrf_ensembly.observations.seviri_errors import update_errors
+
+            update_errors(self, self.current_cycle_i)
         self.setup_dart()
 
         # Grab observations
@@ -757,9 +766,14 @@ class Experiment:
         logger.info(f"Linked {wrfinput_path} to {wrfinput_cur_cycle_path}")
 
         # Run filter
+        filter_exe = (
+            str((self.cfg.directories.dart_bin / "filter").resolve())
+            if self.cfg.directories.dart_bin
+            else "./filter"
+        )
         if self.cfg.assimilation.filter_mpi_tasks == 1:
             logger.info("Running filter w/out MPI")
-            cmd = ["./filter"]
+            cmd = [filter_exe]
         else:
             logger.info(
                 f"Using MPI to run filter, n={self.cfg.assimilation.filter_mpi_tasks}"
@@ -768,7 +782,7 @@ class Experiment:
                 *self.cfg.slurm.mpirun_command.split(" "),
                 "-n",
                 str(self.cfg.assimilation.filter_mpi_tasks),
-                "./filter",
+                filter_exe,
             ]
         res = external.runc(cmd, dart_dir, log_filename="filter.log")
         if res.returncode != 0 or "Finished ... at" not in res.output:
@@ -783,7 +797,10 @@ class Experiment:
         )
         obs_seq_final_nc = self.paths.data_diag / f"cycle_{self.current_cycle_i}.nc"
         obs_sequence.obs_seq_to_nc(
-            self.cfg.directories.dart_root, obs_seq_final, obs_seq_final_nc
+            self.cfg.directories.dart_root,
+            obs_seq_final,
+            obs_seq_final_nc,
+            binary_dir=self.cfg.directories.dart_bin,
         )
 
         # Stash inflation files so we can use them next cycle
