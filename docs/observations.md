@@ -183,7 +183,7 @@ Converters are accessed through the `wrf-ensembly-obs convert` subcommand. This 
 | `earthcare-atl-ebd` | `EarthCARE_ATLID_EBD` | `LIDAR_EXTINCTION_355nm` | EarthCARE ATLID EBD files |
 | `modis` | `MODIS` | `AOD_550nm` | MODIS AOD HDF4 files |
 | `viirs` | `VIIRS` | `AOD_550nm` | VIIRS AOD NetCDF files |
-| `msg-seviri` | `MSG_SEVIRI` | `BT_WV62`, `BT_WV73`, `BT_IR87`, `BT_IR108`, `BT_IR120` | SEVIRI native format (via satpy) |
+| `msg-seviri` | `MSG_SEVIRI` | `BT_WV62`, `BT_WV73` | Native SEVIRI WV pixels (via satpy); no resampling |
 | `grasp-harp2` | `GRASP_HARP2` | total/fine/coarse AOD @ 440, 550, 665, 870nm | GRASP HARP2 NetCDF files |
 | `grasp-synergy` | `GRASP_SYNERGY` | total/fine/coarse AOD @ 440, 500, 550, 665, 870nm | GRASP OLCI+TROPOMI synergy NetCDF files |
 | `mtg-react` | `MTG_REACT` | `DOD_355nm` | MTG-REACT `DOD_a355_prediction_*.parquet` files |
@@ -277,8 +277,8 @@ wrf-ensembly-obs convert aeolus-l2a input.DBL output.parquet
 # Convert AEOLUS L2B HLOS wind data
 wrf-ensembly-obs convert aeolus-l2b input.DBL output.parquet
 
-# Convert MSG SEVIRI (requires a WRF grid file for reprojection)
-wrf-ensembly-obs convert msg-seviri input.nat wrfinput_d01 output.parquet
+# Convert native MSG-3/4 SEVIRI WV pixels (WRF file supplies coarse domain bounds only)
+wrf-ensembly-obs convert msg-seviri input.nat output.parquet --wrf-file wrfinput_d01
 
 # Get help for a specific converter
 wrf-ensembly-obs convert aeronet --help
@@ -795,3 +795,60 @@ arr, shape, dim_names = reshape_to_native(subset, field="value")
 - [Running the ensemble](usage.md#ensemble-management) — Execute your data assimilation experiment.
 - [Postprocessing](postprocess.md) — Process model output.
 - [Configuration](configuration.md) — Fine-tune observation settings and other experiment parameters.
+
+## Native SEVIRI WV preparation and DART conversion
+
+The `msg-seviri` converter now reads only WV6.2/WV7.3 brightness temperatures
+in K, preserving the native pixels and their original `(y, x)` indices. It does
+not bucket-average, interpolate onto WRF, or thin during reading. The WRF file
+supplies a geographic bounding box; `observations add` then performs the existing
+exact projected-domain trim and configurable native-index thinning.
+
+```bash
+wrf-ensembly-obs convert msg-seviri scan.nat scan.parquet --wrf-file wrfinput_d01
+wrf-ensembly EXPERIMENT observations add scan.parquet
+wrf-ensembly EXPERIMENT observations prepare-cycles
+```
+
+Configure thinning separately for both quantities using the existing
+`[observations.thinning."MSG_SEVIRI.BT_WV62"]` and
+`[observations.thinning."MSG_SEVIRI.BT_WV73"]` tables. `hoz_strides` uses native
+`x` and `y` indices, not WRF cells or kilometres. Use no `superobs` configuration
+when individual pixels are intended. Final strides must be checked against the
+actual footprint over the domain; the synthetic test's 2-by-2 stride is not a
+scientific recommendation. The usual hold-out QC flag excludes discarded pixels
+from DART while retaining them for validation.
+
+Satellite geometry is calculated from Satpy's actual WGS84 satellite position,
+with azimuth clockwise from north and zenith in degrees. Native scanline
+`acq_time` is required. `--allow-scan-start-time` explicitly permits a documented
+fallback, but it should not be used to bypass analysis-window checks. See
+[Satpy's SEVIRI metadata documentation](https://satpy.readthedocs.io/en/stable/_modules/satpy/readers/seviri_l1b_native.html).
+
+Fixed initial pressure assignments are 30000 Pa (WV6.2) and 50000 Pa (WV7.3),
+overridable with `--wv62-pressure` and `--wv73-pressure`. These are clear-sky
+peak approximations, not transmission-based heights. `--uncertainty` is a
+**provisional standard deviation in K** (default 6 K); DART stores its square.
+The per-cycle cloud-dependent error updater is a separate, not-yet-implemented
+step. Converted files are therefore not final cloud-error-model inputs.
+
+Use the DART `feature/seviri-wv-da` WRF/RTTOV build recipe, which now also builds
+`convert_from_wrf_ensembly`. Set `directories.dart_bin` to that retained `bin/`
+directory while leaving `dart_root` as the source root. The standalone
+`operations to-obs-seq --dart-path` command also accepts a retained build root
+containing `bin/`. This path option currently locates observation converters;
+it does not change the filter's working-directory/deployment setup.
+
+SEVIRI export requires `MSG_3_SEVIRI_TB` or `MSG_4_SEVIRI_TB`, pressure in Pa,
+positive BT uncertainty, and matching platform/satellite/sensor/channel and
+viewing metadata. Invalid metadata fails explicitly. Each conversion runs with
+its own temporary DART namelist and sensor database, avoiding shared runtime
+files during parallel cycle preparation. DART CSV storage grows beyond the old
+10000-row limit and malformed records fail rather than being silently skipped.
+
+Synthetic checks covered native values/times/indices, missing-time and units
+rejection, existing stride thinning, MSG-3/4 channel metadata, Pa/K/K-squared
+units, DART read/write preservation and 10001-row export. The real reader and
+optional Satpy installation still require validation when native files arrive;
+no real satellite files were downloaded or observation experiment commands run
+as part of these checks.

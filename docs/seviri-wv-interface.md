@@ -1,8 +1,9 @@
 # SEVIRI WV assimilation interface (development contract)
 
-Status: design only, 17 November 2026. Commands and configuration below are
-proposed interfaces, not implemented features. This step creates branches and
-defines the interface; it does not build software or process observations.
+Status: native-pixel preparation, existing spatial thinning and SEVIRI DART
+conversion are implemented and synthetically checked. The per-cycle cloud-error
+updater, immutable base-sequence convention and its configuration below remain
+proposed, not implemented. Current prepare-cycles writes cycle_NNN.obs_seq.
 
 ## Protected development baselines
 
@@ -32,7 +33,7 @@ agreement when implementation changes them.
    does not change native pixel identity. Use ENSEMBLY's existing spatial
    thinning on native indices; document measured retained spacing over the
    domain rather than equating a pixel stride to a fixed kilometre distance.
-2. A small DART-native converter accepts selected observations and writes a
+2. The extended DART `convert_from_wrf_ensembly` accepts selected observations and writes a
    valid observation sequence through DART APIs, including `set_visir_metadata`.
    Reuse the GOES converter's metadata pattern; do not adapt its satellite
    constants blindly. Avoid manually generating the obs_seq serialization in

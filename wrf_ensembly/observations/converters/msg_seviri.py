@@ -1,170 +1,229 @@
-"""Converter for MSG SEVIRI brightness temperature observations."""
+"""SEVIRI WV brightness temperatures on the native satellite pixel grid."""
 
+import json
 from pathlib import Path
 
 import click
 import numpy as np
 import pandas as pd
 import xarray as xr
+from pyproj import Transformer
 
 from wrf_ensembly.observations import io as obs_io
 
-try:
-    import satpy
-    from pyresample import create_area_def
-
-    _DEPS_ERR: Exception | None = None
-except Exception as _e:
-    satpy = None  # type: ignore[assignment]
-    create_area_def = None  # type: ignore[assignment]
-    _DEPS_ERR = _e
+# Native SEVIRI / RTTOV full-channel numbering; not an IR-only subset index.
+SEVIRI_CHANNELS = {"WV_062": ("BT_WV62", 5, 30000.0), "WV_073": ("BT_WV73", 6, 50000.0)}
 
 
-def _require_deps() -> None:
-    if _DEPS_ERR is not None:
-        raise click.ClickException(
-            "The msg-seviri converter requires 'satpy' and 'pyresample'.\n"
-            f"Loading them failed with {type(_DEPS_ERR).__name__}: {_DEPS_ERR}\n"
-            "Install with: pip install satpy pyresample"
-        )
-
-
-SEVIRI_CHANNELS = {
-    "WV_062": "BT_WV62",
-    "WV_073": "BT_WV73",
-    "IR_087": "BT_IR87",
-    "IR_108": "BT_IR108",
-    "IR_120": "BT_IR120",
-}
-
-
-def get_index_tuples(arr):
-    """Get array of index tuples for flattened N-dimensional array."""
-    flat_indices = np.arange(arr.size)
-    return [np.unravel_index(i, arr.shape) for i in flat_indices]
-
-
-def _build_wrf_target_area(wrf_path: Path):
-    """Build a pyresample area definition from a WRF file's projection attributes.
-
-    Args:
-        wrf_path: Path to a WRF file (wrfinput, wrfout, or forecast_mean/sd).
-
-    Returns:
-        Tuple of (target_area, lons_2d, lats_2d).
-    """
-
-    wrf = xr.open_dataset(wrf_path).isel(t=0).set_coords(["latitude", "longitude"])
-
-    target_area = create_area_def(
-        "wrf",
-        {
-            "x_0": 0,
-            "y_0": 0,
-            "a": 6370000,
-            "b": 6370000,
-            "proj": "lcc",
-            "lat_1": wrf.attrs["TRUELAT1"],
-            "lat_2": wrf.attrs["TRUELAT2"],
-            "lat_0": wrf.attrs["CEN_LAT"],
-            "lon_0": wrf.attrs["STAND_LON"],
-        },
-        resolution=wrf.attrs["DX"],
-        area_extent=[
-            wrf.x.min().item(),
-            wrf.y.min().item(),
-            wrf.x.max().item(),
-            wrf.y.max().item(),
-        ],
+def satellite_angles(lon, lat, satellite_position):
+    """WGS84 ground-to-satellite azimuth (clockwise from north) and zenith, degrees."""
+    transform = Transformer.from_crs(4979, 4978, always_xy=True)
+    ground = np.stack(transform.transform(lon, lat, np.zeros_like(lon)), axis=-1)
+    satellite = np.asarray(transform.transform(*satellite_position))
+    direction = satellite - ground
+    direction /= np.linalg.norm(direction, axis=-1, keepdims=True)
+    longitude, latitude = np.deg2rad(lon), np.deg2rad(lat)
+    east = np.stack(
+        (-np.sin(longitude), np.cos(longitude), np.zeros_like(lon)), axis=-1
     )
+    north = np.stack(
+        (
+            -np.sin(latitude) * np.cos(longitude),
+            -np.sin(latitude) * np.sin(longitude),
+            np.cos(latitude),
+        ),
+        axis=-1,
+    )
+    up = np.stack(
+        (
+            np.cos(latitude) * np.cos(longitude),
+            np.cos(latitude) * np.sin(longitude),
+            np.sin(latitude),
+        ),
+        axis=-1,
+    )
+    azimuth = (
+        np.rad2deg(
+            np.arctan2(
+                np.sum(direction * east, axis=-1), np.sum(direction * north, axis=-1)
+            )
+        )
+        % 360
+    )
+    zenith = np.rad2deg(np.arccos(np.clip(np.sum(direction * up, axis=-1), -1, 1)))
+    return azimuth, zenith
 
-    lons, lats = target_area.get_lonlats()
-    return target_area, lons, lats
+
+def native_channel_to_observations(
+    data,
+    lon,
+    lat,
+    *,
+    channel,
+    satellite_id,
+    satellite_position,
+    source,
+    uncertainty=6.0,
+    pressure_pa=None,
+    bounds=None,
+    allow_scan_start_time=False,
+    max_zenith=75.0,
+):
+    """Convert one calibrated native DataArray; never average or resample pixels.
+
+    `bounds` is an optional (west, east, south, north) coarse geographic subset.
+    ENSEMBLY observations add subsequently applies its exact projected-domain trim.
+    Native full-array indices survive subsetting for the existing spatial thinning.
+    """
+    if channel not in SEVIRI_CHANNELS or satellite_id not in (3, 4):
+        raise ValueError("Supported inputs are MSG-3/4 WV_062 and WV_073")
+    if data.dims != ("y", "x"):
+        raise ValueError("Expected a native two-dimensional (y, x) channel")
+    if str(data.attrs.get("units", "")).lower() not in ("k", "kelvin"):
+        raise ValueError("SEVIRI brightness temperatures must be calibrated in kelvin")
+    if not np.isfinite(uncertainty) or uncertainty <= 0:
+        raise ValueError(
+            "uncertainty must be a positive finite standard deviation in K"
+        )
+    quantity, channel_id, default_pressure = SEVIRI_CHANNELS[channel]
+    pressure = default_pressure if pressure_pa is None else pressure_pa
+    if not np.isfinite(pressure) or pressure <= 0:
+        raise ValueError("Assigned pressure must be positive and in Pa")
+    lon, lat = np.asarray(lon), np.asarray(lat)
+    if lon.shape != data.shape or lat.shape != data.shape:
+        raise ValueError("Geolocation must match the native pixel array")
+    valid = (
+        np.isfinite(lon) & np.isfinite(lat) & (np.abs(lon) <= 180) & (np.abs(lat) <= 90)
+    )
+    if bounds is not None:
+        west, east, south, north = bounds
+        valid &= (lon >= west) & (lon <= east) & (lat >= south) & (lat <= north)
+    row, col = np.nonzero(valid)
+    # Select before materializing the full dask-backed brightness-temperature array.
+    selection = {
+        "y": xr.DataArray(row, dims="pixel"),
+        "x": xr.DataArray(col, dims="pixel"),
+    }
+    values = np.asarray(data.isel(selection).values, dtype=float)
+    if "acq_time" in data.coords:
+        time = data["acq_time"].broadcast_like(data).isel(selection).values
+        time_source = "scanline_acquisition"
+    elif allow_scan_start_time:
+        time = np.repeat(data.attrs["start_time"], len(row))
+        time_source = "scan_start_fallback"
+    else:
+        raise ValueError(
+            "Missing acq_time; scan-start fallback requires explicit opt-in"
+        )
+    time = pd.to_datetime(time, utc=True)
+    lon, lat = lon[row, col], lat[row, col]
+    azimuth, zenith = satellite_angles(lon, lat, satellite_position)
+    keep = np.isfinite(values) & (values > 0) & ~pd.isna(time)
+    keep &= np.isfinite(zenith) & (zenith <= max_zenith) & (zenith >= 0)
+    indices = np.flatnonzero(keep)
+    return pd.DataFrame(
+        {
+            "instrument": "MSG_SEVIRI",
+            "quantity": quantity,
+            "time": time[keep],
+            "longitude": lon[keep],
+            "latitude": lat[keep],
+            "z": pressure,
+            "z_type": "pressure",
+            "value": values[keep],
+            "value_uncertainty": uncertainty,
+            "qc_flag": 0,
+            "orig_coords": [
+                {
+                    "indices": [int(row[i]), int(col[i])],
+                    "names": ["y", "x"],
+                    "shape": list(data.shape),
+                }
+                for i in indices
+            ],
+            "orig_filename": str(Path(source).resolve()),
+            "metadata": [
+                json.dumps(
+                    {
+                        "platform_id": 12,
+                        "sat_id": satellite_id,
+                        "sensor_id": 21,
+                        "channel": channel_id,
+                        "sat_az": float(azimuth[i]),
+                        "sat_ze": float(zenith[i]),
+                        "time_source": time_source,
+                        "units": "K",
+                        "error_status": "provisional",
+                        "height_assignment": "fixed_pressure",
+                    }
+                )
+                for i in indices
+            ],
+        },
+        columns=obs_io.REQUIRED_COLUMNS,
+    )
 
 
 def convert_msg_seviri(
     seviri_path: Path,
     wrf_path: Path,
-    uncertainty: float = 2.0,
-) -> pd.DataFrame | None:
-    """Convert a MSG SEVIRI native file to WRF-Ensembly Observation format.
-
-    Reads SEVIRI brightness temperatures using satpy, resamples them onto the
-    WRF grid using pyresample's bucket averaging, and returns a standardized
-    observation DataFrame.
-
-    Args:
-        seviri_path: Path to the MSG SEVIRI native file.
-        wrf_path: Path to a WRF file for grid definition.
-        uncertainty: Brightness temperature uncertainty in K.
-
-    Returns:
-        A pandas DataFrame in WRF-Ensembly Observation format, or None if no
-        valid observations are found.
-    """
-
-    _require_deps()
-
-    # Load SEVIRI scene
-    scn = satpy.Scene(filenames=[str(seviri_path)], reader="seviri_l1b_native")
-    scn.load(list(SEVIRI_CHANNELS.keys()))
-
-    # Build WRF target area and resample
-    target_area, lons, lats = _build_wrf_target_area(wrf_path)
-    resampled = scn.resample(target_area, resampler="bucket_avg")
-
-    # Extract observation time from the scene
-    first_channel = next(iter(SEVIRI_CHANNELS.keys()))
-    obs_time = pd.Timestamp(scn[first_channel].attrs["start_time"], tz="UTC")
-
-    # Process each channel
-    all_dfs = []
-    for seviri_name, quantity_name in SEVIRI_CHANNELS.items():
-        data = np.array(resampled[seviri_name])
-        valid_mask = ~np.isnan(data)
-
-        if not np.any(valid_mask):
-            continue
-
-        shape_2d = data.shape
-        indices = get_index_tuples(data)
-
-        # Flatten
-        data_flat = data.flatten()
-        lats_flat = lats.flatten()
-        lons_flat = lons.flatten()
-        valid_flat = valid_mask.flatten()
-
-        df = pd.DataFrame(
-            {
-                "instrument": "MSG_SEVIRI",
-                "quantity": quantity_name,
-                "time": obs_time,
-                "latitude": lats_flat,
-                "longitude": lons_flat,
-                "z": 0.0,
-                "z_type": "columnar",
-                "value": data_flat,
-                "value_uncertainty": uncertainty,
-                "qc_flag": 0,
-                "orig_filename": Path(seviri_path).name,
-                "metadata": pd.NA,
-            }
+    uncertainty=6.0,
+    *,
+    pressures=(30000.0, 50000.0),
+    allow_scan_start_time=False,
+):
+    """Read native L1.5 WV channels, preserving native values, indices and times."""
+    try:
+        import satpy
+    except ImportError as exc:
+        raise click.ClickException(
+            "Install the msg-seviri optional dependencies (satpy/pyresample)"
+        ) from exc
+    scene = satpy.Scene(filenames=[str(seviri_path)], reader="seviri_l1b_native")
+    scene.load(list(SEVIRI_CHANNELS), calibration="brightness_temperature")
+    with xr.open_dataset(wrf_path) as wrf:
+        lon = wrf["XLONG" if "XLONG" in wrf else "longitude"].values
+        lat = wrf["XLAT" if "XLAT" in wrf else "latitude"].values
+        bounds = (
+            float(np.nanmin(lon)),
+            float(np.nanmax(lon)),
+            float(np.nanmin(lat)),
+            float(np.nanmax(lat)),
         )
-
-        df["orig_coords"] = [
-            {"indices": indices[i], "names": ("y", "x"), "shape": shape_2d}
-            for i in range(df.shape[0])
+    frames = []
+    for channel, pressure in zip(SEVIRI_CHANNELS, pressures):
+        data = scene[channel]
+        platform = data.attrs.get("platform_name")
+        satellites = {"Meteosat-10": 3, "Meteosat-11": 4}
+        if platform not in satellites:
+            raise ValueError(f"Unsupported or missing SEVIRI platform_name: {platform}")
+        orbit = data.attrs.get("orbital_parameters", {})
+        keys = [
+            "satellite_actual_longitude",
+            "satellite_actual_latitude",
+            "satellite_actual_altitude",
         ]
-
-        all_dfs.append(df)
-
-    if not all_dfs:
-        return None
-
-    result = pd.concat(all_dfs, ignore_index=True)
-    result = result[obs_io.REQUIRED_COLUMNS]
-    return result
+        if not all(k in orbit and np.isfinite(orbit[k]) for k in keys):
+            raise ValueError(
+                "Actual satellite position is required for viewing geometry"
+            )
+        lon, lat = data.attrs["area"].get_lonlats()
+        frames.append(
+            native_channel_to_observations(
+                data,
+                lon,
+                lat,
+                channel=channel,
+                satellite_id=satellites[platform],
+                satellite_position=tuple(orbit[k] for k in keys),
+                source=seviri_path,
+                uncertainty=uncertainty,
+                pressure_pa=pressure,
+                bounds=bounds,
+                allow_scan_start_time=allow_scan_start_time,
+            )
+        )
+    return pd.concat(frames, ignore_index=True)
 
 
 @click.command()
@@ -174,43 +233,47 @@ def convert_msg_seviri(
     "--wrf-file",
     required=True,
     type=click.Path(exists=True, path_type=Path),
-    help="Path to a WRF file (wrfinput, wrfout, or forecast_mean) for grid definition.",
+    help="WRF file used only to subset the geographic footprint; no resampling.",
 )
 @click.option(
     "--uncertainty",
-    default=2.0,
-    type=float,
-    help="Brightness temperature uncertainty in K (default: 2.0).",
+    default=6.0,
+    type=click.FloatRange(min=0, min_open=True),
+    help="Provisional observation error standard deviation in K.",
+)
+@click.option(
+    "--wv62-pressure",
+    default=30000.0,
+    type=click.FloatRange(min=0, min_open=True),
+    help="Fixed pressure assignment in Pa.",
+)
+@click.option(
+    "--wv73-pressure",
+    default=50000.0,
+    type=click.FloatRange(min=0, min_open=True),
+    help="Fixed pressure assignment in Pa.",
+)
+@click.option(
+    "--allow-scan-start-time",
+    is_flag=True,
+    help="Explicitly permit scan start time if acq_time is missing.",
 )
 def msg_seviri(
-    input_path: Path,
-    output_path: Path,
-    wrf_file: Path,
-    uncertainty: float,
+    input_path,
+    output_path,
+    wrf_file,
+    uncertainty,
+    wv62_pressure,
+    wv73_pressure,
+    allow_scan_start_time,
 ):
-    """Convert MSG SEVIRI native file to WRF-Ensembly observation format.
-
-    INPUT_PATH: Path to the input MSG SEVIRI native file.
-    OUTPUT_PATH: Path to save the converted parquet file.
-
-    This converter reads SEVIRI brightness temperatures for channels WV_062,
-    WV_073, IR_087, IR_108, and IR_120, resamples them onto the WRF grid,
-    and saves the result in the standardized observation format.
-    """
-    _require_deps()
-
-    print(f"Converting MSG SEVIRI file: {input_path}")
-    print(f"Output path: {output_path}")
-    print(f"WRF file: {wrf_file}")
-    print(f"Uncertainty: {uncertainty} K")
-
-    converted_df = convert_msg_seviri(input_path, wrf_file, uncertainty)
-
-    if converted_df is None or converted_df.empty:
-        print("No valid observations found in the input file, aborting")
-        return
-
-    obs_io.write_obs(converted_df, output_path)
-
-    print(f"Successfully converted {len(converted_df)} observations")
-    print(f"Saved to: {output_path}")
+    """Read native SEVIRI WV pixels. Apply configurable spatial thinning at observations add."""
+    frame = convert_msg_seviri(
+        input_path,
+        wrf_file,
+        uncertainty,
+        pressures=(wv62_pressure, wv73_pressure),
+        allow_scan_start_time=allow_scan_start_time,
+    )
+    obs_io.write_obs(frame, output_path)
+    click.echo(f"Wrote {len(frame)} native WV observations to {output_path}")

@@ -1204,6 +1204,7 @@ class ExperimentObservations:
         output_path = self.paths.obs / f"obs_seq.{cycle.index:03d}"
         dart_process = obs.dart.convert_to_dart_obs_seq(
             dart_path=self.cfg.directories.dart_root,
+            binary_dir=self.cfg.directories.dart_bin,
             observations=df,
             output_location=output_path,
         )

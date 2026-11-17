@@ -72,6 +72,9 @@ class DirectoriesConfig:
     dart_root: Path
     """Root directory of the DART. Should contain a `models/wrf` directory, compiled."""
 
+    dart_bin: Path | None = None
+    """Optional retained DART bin directory, used for observation converters."""
+
     scratch_root: Path = Path("./scratch")
     """
     Scratch directory used for temporarily storing model output files before post-processing them.

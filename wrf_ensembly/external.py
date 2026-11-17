@@ -5,6 +5,7 @@ Functions related to running external commands
 import os
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,7 @@ class ExternalProcess:
     cwd: Path = Path(os.getcwd())
     log_filename: Optional[str] = None
     stdin: Optional[str] = None
+    isolated_work_files: dict[str, str] | None = None
 
 
 @dataclass
@@ -62,14 +64,26 @@ def run(proc: ExternalProcess):
 
     logger.debug(f"Running command: {' '.join(command)}")
 
-    p = subprocess.run(
-        command,
-        cwd=proc.cwd,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        input=proc.stdin,
-    )
+    def execute(cwd):
+        return subprocess.run(
+            command,
+            cwd=cwd,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            input=proc.stdin,
+        )
+
+    if proc.isolated_work_files is None:
+        p = execute(proc.cwd)
+    else:
+        with tempfile.TemporaryDirectory(prefix="ensembly-dart-") as directory:
+            for name, contents in proc.isolated_work_files.items():
+                path = Path(directory) / name
+                if Path(name).name != name:
+                    raise ValueError("Isolated working files must use plain filenames")
+                path.write_text(contents)
+            p = execute(directory)
     if p.returncode != 0:
         logger.error(f"Command {proc.command} failed with return code {p.returncode}")
         logger.error(p.stdout)
