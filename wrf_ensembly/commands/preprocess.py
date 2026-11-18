@@ -59,9 +59,13 @@ def setup(experiment_path: Path, only_namelist: bool):
     exp = experiment.Experiment(experiment_path)
 
     if not only_namelist:
-        shutil.copytree(exp.paths.work_wrf, exp.paths.work_preprocessing_wrf)
+        shutil.copytree(
+            exp.paths.work_wrf, exp.paths.work_preprocessing_wrf, symlinks=True
+        )
         logger.info(f"Copied WRF to {exp.paths.work_preprocessing_wrf}")
-        shutil.copytree(exp.paths.work_wps, exp.paths.work_preprocessing_wps)
+        shutil.copytree(
+            exp.paths.work_wps, exp.paths.work_preprocessing_wps, symlinks=True
+        )
         logger.info(f"Copied WPS to {exp.paths.work_preprocessing_wps}")
 
     wrf.generate_wps_namelist(exp.cfg, exp.paths.work_preprocessing_wps)
@@ -281,7 +285,7 @@ def real(
     if work_dir.is_dir():
         logger.info(f"Removing old work directory {work_dir}")
         shutil.rmtree(work_dir)
-    shutil.copytree(wrf_dir, work_dir)
+    shutil.copytree(wrf_dir, work_dir, symlinks=True)
     wrf_dir = work_dir
 
     # Clean WRF dir from old met_em files

@@ -872,3 +872,19 @@ and `saturation` in kelvin. See [SEVIRI interface](seviri-wv-interface.md) for t
 predictor, bounded response, boundary multipliers, commands and runtime files.
 `directories.dart_bin` also selects retained filter/diagnostic executables and
 moves the DART runtime to the experiment's `work/dart`.
+
+### Installed WRF/WPS layouts
+
+`experiment copy-model` accepts a CMake install prefix (`bin/`, plus WRF `run/`),
+a source tree with `install/bin`, or a classic build. Installed WRF runtime
+assets and executables are linked; member and preprocessing staging preserve
+those links. Keep installed software immutable. If WPS's install prefix omits
+its tables, set `directories.wps_tables` to a retained WPS tree containing
+`geogrid/`, `metgrid/` and `ungrib/Variable_Tables/`. WPS tables are copied for
+local selection; its executables are linked.
+
+Slurm analysis jobs must allocate at least `assimilation.filter_mpi_tasks`
+tasks. Set an explicit partition/time/memory allocation, load a compatible
+WRF/WPS/DART environment via `slurm.pre_commands`, and place the uv-managed
+ENSEMBLY `.venv/bin` on PATH. The final analysis job finishes after analysis;
+it does not attempt to cycle past the configured experiment end.

@@ -285,14 +285,21 @@ def generate_make_analysis_jobfile(
         _build_command(base_cmd, "filter"),
         _build_command(base_cmd, "analysis"),
         "fi",
-        _build_command(base_cmd, "cycle", **cycle_args),
-        f"if [ -f {pert_file} ]; then",
-        _build_command(base_cmd, "apply-perturbations"),
-        "fi",
-        _build_command(base_cmd, "update-bc"),
     ]
+    # The final analysis completes the experiment: no nonexistent next cycle,
+    # perturbation, boundary update or dependent job should be attempted.
+    if next_cycle < len(exp.cycles):
+        commands.extend(
+            [
+                _build_command(base_cmd, "cycle", **cycle_args),
+                f"if [ -f {pert_file} ]; then",
+                _build_command(base_cmd, "apply-perturbations"),
+                "fi",
+                _build_command(base_cmd, "update-bc"),
+            ]
+        )
 
-    if queue_next_cycle:
+    if queue_next_cycle and next_cycle < len(exp.cycles):
         args = ""
         if compute_postprocess:
             args += " --run-postprocess"

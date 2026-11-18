@@ -72,8 +72,11 @@ class DirectoriesConfig:
     dart_root: Path
     """Root directory of the DART. Should contain a `models/wrf` directory, compiled."""
 
+    wps_tables: Path | None = None
+    """Optional WPS source/table tree with geogrid, metgrid and ungrib/Variable_Tables."""
+
     dart_bin: Path | None = None
-    """Optional retained DART bin directory, used for observation converters."""
+    """Optional retained DART bin directory for filter, converters and diagnostics."""
 
     scratch_root: Path = Path("./scratch")
     """

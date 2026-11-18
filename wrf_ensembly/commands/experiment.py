@@ -99,15 +99,32 @@ def copy_model(experiment_path: Path, force: bool):
     # is usually stale and would otherwise shadow it.
     wrf_required_binaries = ["wrf", "real", "tc", "ndown"]
     wrf_root = exp.cfg.directories.wrf_root
-    cmake_install = wrf_root / "install"
-    if (cmake_install / "bin" / "wrf").exists():
-        logger.info(f"Using the CMake build of WRF in {cmake_install}")
+    cmake_install = next(
+        (
+            candidate
+            for candidate in (wrf_root / "install", wrf_root)
+            if (candidate / "bin" / "wrf").is_file()
+        ),
+        None,
+    )
+    installed_prefix = cmake_install is not None
+    if installed_prefix:
+        logger.info(f"Using installed WRF in {cmake_install}")
         run_dir = cmake_install / "run"
         binary_sources = {b: cmake_install / "bin" / b for b in wrf_required_binaries}
     else:
         logger.info(f"Using the classic build of WRF in {wrf_root / 'run'}")
         run_dir = wrf_root / "run"
         binary_sources = {b: run_dir / f"{b}.exe" for b in wrf_required_binaries}
+    for required in ("wrf", "real"):
+        if not binary_sources[required].is_file():
+            raise FileNotFoundError(
+                f"Missing required WRF executable: {binary_sources[required]}"
+            )
+
+    def link_file(source, destination):
+        Path(destination).symlink_to(Path(source).resolve())
+        return str(destination)
 
     # Binaries are copied separately below, skip them (and the CMake symlinks to them) here
     binary_names = {
@@ -117,7 +134,8 @@ def copy_model(experiment_path: Path, force: bool):
     shutil.copytree(
         run_dir,
         exp.paths.work_wrf,
-        symlinks=False,  # Maybe fix symlinks so that they are valid after getting copied?
+        symlinks=False,
+        copy_function=link_file if installed_prefix else shutil.copy2,
         ignore=lambda d, names: (
             [n for n in names if n in binary_names] if Path(d) == run_dir else []
         ),
@@ -125,7 +143,10 @@ def copy_model(experiment_path: Path, force: bool):
 
     for binary_name, source in binary_sources.items():
         if source.exists():
-            utils.copy(source, exp.paths.work_wrf / f"{binary_name}.exe")
+            if installed_prefix:
+                link_file(source, exp.paths.work_wrf / f"{binary_name}.exe")
+            else:
+                utils.copy(source, exp.paths.work_wrf / f"{binary_name}.exe")
             logger.info(f"- {binary_name}: {source}")
         else:
             logger.warning(f"- {binary_name}: not found at {source}")
@@ -136,17 +157,22 @@ def copy_model(experiment_path: Path, force: bool):
     # or at `install/bin`. In this case we only need the binaries, geogrid's tables and
     # ungrib variable tables.
     exp.paths.work_wps.mkdir(parents=True, exist_ok=True)
-    geogrid_source = exp.cfg.directories.wps_root / "geogrid"
+    tables_root = exp.cfg.directories.wps_tables or exp.cfg.directories.wps_root
+    geogrid_source = tables_root / "geogrid"
+    if not (geogrid_source / "GEOGRID.TBL.ARW").is_file():
+        raise FileNotFoundError(
+            f"Missing WPS tables in {tables_root}; set directories.wps_tables"
+        )
     geogrid_target = exp.paths.work_wps / "geogrid"
     geogrid_target.mkdir(exist_ok=True)
     for table in geogrid_source.glob("*TBL*"):
         utils.copy(table, geogrid_target / table.name)
 
-    ungrib_vtable_source = exp.cfg.directories.wps_root / "ungrib" / "Variable_Tables"
+    ungrib_vtable_source = tables_root / "ungrib" / "Variable_Tables"
     ungrib_vtable_target = exp.paths.work_wps / "ungrib" / "Variable_Tables"
     shutil.copytree(ungrib_vtable_source, ungrib_vtable_target)
 
-    metgrid_table_source = exp.cfg.directories.wps_root / "metgrid" / "METGRID.TBL.ARW"
+    metgrid_table_source = tables_root / "metgrid" / "METGRID.TBL.ARW"
     metgrid_table_target = exp.paths.work_wps / "metgrid" / "METGRID.TBL.ARW"
     metgrid_table_target.parent.mkdir(exist_ok=True)
     utils.copy(metgrid_table_source, metgrid_table_target)
@@ -160,13 +186,18 @@ def copy_model(experiment_path: Path, force: bool):
         cmake_source_path = (
             exp.cfg.directories.wps_root / "install" / "bin" / binary_name
         )
-        # Same as WRF, prefer the CMake build if both exist
-        if cmake_source_path.exists():
-            utils.copy(cmake_source_path, target_path)
-        elif classic_source_path.exists():
-            utils.copy(classic_source_path, target_path)
-        else:
-            logger.error(f"WPS Binary {binary_name} not found")
+        # Accept a CMake install prefix directly as well as source/install.
+        sources = [
+            cmake_source_path,
+            exp.cfg.directories.wps_root / "bin" / binary_name,
+            classic_source_path,
+        ]
+        source = next((p for p in sources if p.is_file()), None)
+        if source is None:
+            raise FileNotFoundError(
+                f"WPS binary {binary_name} not found in {exp.cfg.directories.wps_root}"
+            )
+        link_file(source, target_path)
 
     logger.info(f"Copied WPS to {exp.paths.work_wps}")
 
@@ -181,7 +212,9 @@ def copy_model(experiment_path: Path, force: bool):
                 logger.error(f"Member directory {member_dir} already exists")
                 sys.exit(1)
 
-        shutil.copytree(exp.paths.work_wrf, member_dir, dirs_exist_ok=True)
+        shutil.copytree(
+            exp.paths.work_wrf, member_dir, dirs_exist_ok=True, symlinks=True
+        )
         logger.info(f"Copied WRF to {member_dir}")
 
 
