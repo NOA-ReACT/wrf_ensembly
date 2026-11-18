@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -81,6 +82,7 @@ def update_errors(exp, cycle_index: int):
     A failed member/forward operator aborts the caller, including the filter
     hook. No previously adjusted sequence is accepted as the base.
     """
+    started = time.perf_counter()
     cfg = exp.cfg.observations.seviri_errors
     if not cfg.enabled:
         raise ValueError("Enable observations.seviri_errors before updating errors")
@@ -262,6 +264,7 @@ def update_errors(exp, cycle_index: int):
                 )
         diagnostic.to_csv(work / "diagnostics.csv", index=False)
         provenance["output_sha256"] = sha256(staged)
+        provenance["elapsed_seconds"] = time.perf_counter() - started
         (work / "manifest.json").write_text(
             json.dumps(provenance, indent=2, default=str) + "\n"
         )

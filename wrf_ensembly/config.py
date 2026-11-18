@@ -294,6 +294,14 @@ class DataConfig:
     meteorology_glob: str = "*.grib"
     """Glob pattern to use to find the meteorological fields GRIB files"""
 
+    meteorology_constants_glob: str | None = None
+    """Optional GRIB glob in the same directory for time-invariant fields.
+
+    These are ungribbed at the experiment start with prefix CONSTANTS and
+    supplied to metgrid through constants_name (e.g. invariant terrain and
+    fixed initial SST). They must not also match meteorology_glob.
+    """
+
     meteorology_vtable: Path = Path("Vtable.ERA-interim.pl")
     """Vtable to use for the meteorological fields GRIB files"""
 
@@ -820,6 +828,9 @@ class SlurmConfig:
 
     mpirun_command: str = "mpirun"
     """Command to run an MPI binary (might be srun in some clusters)"""
+
+    advance_mpirun_command: str | None = None
+    """Optional WRF-only MPI command, e.g. with memory per concurrent Slurm step."""
 
     env_modules: list[str] = field(default_factory=list)
     """List of environment modules to load in each job"""

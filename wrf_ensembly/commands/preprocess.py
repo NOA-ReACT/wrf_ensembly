@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tomllib
+from copy import deepcopy
 from itertools import chain
 from pathlib import Path
 
@@ -12,7 +13,15 @@ import xarray as xr
 from rich.console import Console
 from rich.table import Table
 
-from wrf_ensembly import config, cycling, experiment, external, utils, wrf
+from wrf_ensembly import (
+    config,
+    cycling,
+    experiment,
+    external,
+    fortran_namelists,
+    utils,
+    wrf,
+)
 from wrf_ensembly.click_utils import GroupWithStartEndPrint, pass_experiment_path
 from wrf_ensembly.console import logger
 
@@ -170,9 +179,50 @@ def ungrib(experiment_path: Path, member: int | None):
     (wps_dir / "Vtable").unlink(missing_ok=True)
     (wps_dir / "Vtable").symlink_to(vtable_path)
 
+    # Invariant fields belong in one WPS intermediate file; metgrid then uses
+    # them at every time. Do not present them as a partial dynamic time series.
+    constants_glob = exp.cfg.data.meteorology_constants_glob
+    if constants_glob:
+        constants = sorted(data_dir.glob(constants_glob))
+        dynamic = set(data_dir.glob(exp.cfg.data.meteorology_glob))
+        if not constants:
+            raise FileNotFoundError(
+                f"No constant GRIBs matching {constants_glob} in {data_dir}"
+            )
+        if dynamic.intersection(constants):
+            raise ValueError("Constant and dynamic meteorology globs must not overlap")
+        for f in wps_dir.glob("CONSTANTS:*"):
+            f.unlink()
+        namelist_path = wps_dir / "namelist.wps"
+        original_text = namelist_path.read_text()
+        namelist = deepcopy(fortran_namelists.parse(original_text))
+        start = exp.cfg.time_control.start.strftime("%Y-%m-%d_%H:%M:%S")
+        namelist["share"].update(start_date=start, end_date=start)
+        namelist["ungrib"]["prefix"] = "CONSTANTS"
+        try:
+            fortran_namelists.write_namelist(namelist, namelist_path)
+            for i, grib_file in enumerate(constants):
+                (wps_dir / f"GRIBFILE.{utils.int_to_letter_numeral(i + 1)}").symlink_to(
+                    grib_file
+                )
+            result = external.runc(
+                [wps_dir / "ungrib.exe"], wps_dir, "ungrib-constants.log"
+            )
+            if (
+                result.returncode != 0
+                or "Successful completion of ungrib" not in result.output
+            ):
+                raise RuntimeError(
+                    "Constant-field ungrib failed; see ungrib-constants.log"
+                )
+        finally:
+            namelist_path.write_text(original_text)
+            for f in wps_dir.glob("GRIBFILE.*"):
+                f.unlink()
+
     # Make symlinks for grib files
     i = -1
-    for i, grib_file in enumerate(data_dir.glob(exp.cfg.data.meteorology_glob)):
+    for i, grib_file in enumerate(sorted(data_dir.glob(exp.cfg.data.meteorology_glob))):
         link_path = wps_dir / f"GRIBFILE.{utils.int_to_letter_numeral(i + 1)}"
         link_path.symlink_to(grib_file)
         logger.debug(f"Created symlink for {grib_file} at {link_path}")

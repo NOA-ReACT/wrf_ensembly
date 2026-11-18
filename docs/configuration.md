@@ -186,6 +186,7 @@ model_name = "cams_global_forecasts"
 | `wps_geog` | Path | **Required.** Directory containing WPS geographical data |
 | `meteorology` | Path | **Required.** Directory containing meteorological GRIB files |
 | `meteorology_glob` | string | Glob pattern for finding meteorological files. *Default: `"*.grib"`* |
+| `meteorology_constants_glob` | string or null | Optional separate GRIB glob for invariant fields and fixed initial SST, in each member's meteorology directory. Ungrib reads these at the experiment start with prefix `CONSTANTS`; metgrid receives `constants_name`. Must not overlap `meteorology_glob`. *Default: null* |
 | `meteorology_vtable` | Path | Vtable file for meteorological data. *Default: `"Vtable.ERA-interim.pl"`* |
 | `per_member_meteorology` | bool | Whether to use separate meteorology for each member. If true, `meteorology` should contain `%MEMBER%` placeholder. *Default: false* |
 | `manage_chem_ic` | bool | Whether to manage chemical initial conditions. Sets `chem_in_opt` to 0 for `real.exe` and 1 for `wrf.exe`. *Default: false* |
@@ -517,6 +518,7 @@ ntasks-per-node = 4
 | `sbatch_command` | string | Command for submitting SLURM jobs. *Default: `"sbatch --parsable"`* |
 | `command_prefix` | string | Prefix for all `wrf-ensembly` commands (e.g., for conda/micromamba environment activation) |
 | `mpirun_command` | string | Command for running MPI jobs. *Default: `"mpirun"`* |
+| `advance_mpirun_command` | string or null | Optional WRF-only launcher override. For simultaneous members inside one Slurm allocation, use `srun --exclusive --exact` with an explicit memory limit per member; allocate enough tasks and memory for all concurrent members. Null uses `mpirun_command`. *Default: null* |
 | `env_modules` | [string] | Environment modules to load in each job |
 | `pre_commands` | [string] | Shell commands to run at the start of each job |
 

@@ -135,6 +135,11 @@ def generate_wps_namelist(cfg: Config, path: Path):
         },
     }
 
+    if cfg.data.meteorology_constants_glob:
+        wps_namelist["metgrid"]["constants_name"] = (
+            "CONSTANTS:" + cfg.time_control.start.strftime("%Y-%m-%d_%H")
+        )
+
     if path.is_dir():
         path = path / "namelist.wps"
 

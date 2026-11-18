@@ -556,7 +556,9 @@ class Experiment:
         # Run WRF
         logger.info(f"Running WRF for member {member_idx}...")
         cmd = [
-            *self.cfg.slurm.mpirun_command.split(" "),
+            *(
+                self.cfg.slurm.advance_mpirun_command or self.cfg.slurm.mpirun_command
+            ).split(" "),
             "-n",
             str(cores),
             str(wrf_exe_path),
