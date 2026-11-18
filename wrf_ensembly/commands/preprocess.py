@@ -97,9 +97,14 @@ def geogrid(experiment_path: Path):
     table_path = (wps_dir / "geogrid" / exp.cfg.geogrid.table).resolve()
 
     table_target = wps_dir / "geogrid" / "GEOGRID.TBL"
-    table_target.unlink(missing_ok=True)
-    table_target.symlink_to(table_path)
-    logger.info(f"Linked {table_path} to {table_target}")
+    if not table_path.is_file():
+        raise FileNotFoundError(f"GEOGRID table not found: {table_path}")
+    # A selected local GEOGRID.TBL is already in place. Replacing it with a
+    # link to itself deletes the table and creates a symlink loop.
+    if table_path != table_target.absolute():
+        table_target.unlink(missing_ok=True)
+        table_target.symlink_to(table_path)
+    logger.info(f"Using GEOGRID table {table_path}")
 
     geogrid_path = wps_dir / "geogrid.exe"
     if not geogrid_path.is_file():
@@ -107,8 +112,9 @@ def geogrid(experiment_path: Path):
         sys.exit(1)
 
     res = external.runc([geogrid_path], wps_dir, "geogrid.log")
-    if res.returncode != 0:
-        logger.error("Error is fatal")
+    if res.returncode != 0 or not geo_em.is_file():
+        logger.error(res.output)
+        logger.error("Geogrid failed or did not produce geo_em.d01.nc")
         sys.exit(1)
 
     logger.info("Geogrid finished successfully!")
