@@ -888,3 +888,9 @@ tasks. Set an explicit partition/time/memory allocation, load a compatible
 WRF/WPS/DART environment via `slurm.pre_commands`, and place the uv-managed
 ENSEMBLY `.venv/bin` on PATH. The final analysis job finishes after analysis;
 it does not attempt to cycle past the configured experiment end.
+
+Cycling also requires `dart_namelist.filter_nml.output_members = true` and an
+`output` stage (the DART defaults are accepted if these keys are omitted).
+`setup-dart` sets both `ens_size` and `num_output_state_members` to the configured
+ensemble size. Filter completion requires every listed member posterior to exist
+before ENSEMBLY records success; mean-only output cannot feed member analysis.

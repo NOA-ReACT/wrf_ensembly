@@ -197,6 +197,12 @@ class Experiment:
             self.cfg.dart_namelist, self.current_cycle_i
         )
         dart_namelist["filter_nml"]["ens_size"] = self.cfg.assimilation.n_members
+        if not dart_namelist["filter_nml"].get("output_members", True):
+            raise ValueError("DART filter_nml.output_members must be true for ENSEMBLY analysis/cycling")
+        if "output" not in dart_namelist["filter_nml"].get("stages_to_write", ["output"]):
+            raise ValueError("DART filter_nml.stages_to_write must include 'output' for cycling")
+        # Every member is required by ensemble analysis and the next WRF cycle.
+        dart_namelist["filter_nml"]["num_output_state_members"] = self.cfg.assimilation.n_members
         write_namelist(dart_namelist, filter_namelist_path)
 
         # Copy files if defined in config
@@ -788,6 +794,10 @@ class Experiment:
         if res.returncode != 0 or "Finished ... at" not in res.output:
             logger.error(f"filter failed with exit code {res.returncode}")
             return False
+
+        missing_posteriors = [str(path) for path in posterior if not path.is_file()]
+        if missing_posteriors:
+            raise RuntimeError("DART filter did not write required member posteriors: " + ", ".join(missing_posteriors))
 
         # Keep obs_seq.final for diagnostics, convert to netcdf
         obs_seq_final = dart_dir / "obs_seq.final"
