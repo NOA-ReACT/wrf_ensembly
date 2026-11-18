@@ -543,6 +543,15 @@ class ObservationsConfig:
 
     seviri_errors: SeviriErrorsConfig = field(default_factory=SeviriErrorsConfig)
 
+    geometry_file: Path | None = None
+    """Optional read-only WRF geometry snapshot for observations before model ICs exist."""
+
+    max_terrain_height_m: dict[str, float] = field(default_factory=dict)
+    """Optional upper WRF terrain limit in metres per instrument.quantity."""
+
+    nearest_source_per_cycle: list[str] = field(default_factory=list)
+    """Instruments for which one nearest source image is selected per analysis."""
+
     instruments_to_assimilate: list[str] | None = None
     """Which instruments to assimilate. If None, all available instruments are used."""
 
@@ -587,6 +596,17 @@ class ObservationsConfig:
     The value is a TemporalBinConfig instance.
     Incompatible with superobs (spatial grid binning) for the same instrument-quantity pair.
     """
+
+    def __post_init__(self):
+        import math
+
+        for pair, height in self.max_terrain_height_m.items():
+            if not math.isfinite(height) or height < 0:
+                raise ValueError(f"Invalid terrain ceiling for {pair}: {height}")
+        if not math.isfinite(self.boundary_width) or self.boundary_width < 0:
+            raise ValueError(
+                "observations.boundary_width must be finite and nonnegative"
+            )
 
 
 @dataclass

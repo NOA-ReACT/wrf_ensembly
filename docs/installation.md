@@ -52,3 +52,15 @@ uv will create a virtual environment for you that contains WRF-Ensembly in edita
 ## Read next
 
 You can either go through the [Usage](./usage.md) section to learn how to use WRF-Ensembly, or you can read about the [Core concepts](./core-concepts.md) to understand how it works. There is also a [Tutorial](./tutorial.md) that walks you through a simple experiment.
+
+For native SEVIRI files, install the existing optional extra in the same project
+environment:
+
+```bash
+uv sync --locked --extra msg-seviri
+```
+
+This installs Satpy and pyresample (and Satpy's required pyorbital), using the
+existing lockfile. Use `uv run --locked --extra msg-seviri ...` for commands that
+synchronize the project automatically, or the already synchronized `.venv/bin`
+executables. A later sync without the extra can remove these optional packages.

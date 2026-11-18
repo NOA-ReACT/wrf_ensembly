@@ -829,15 +829,16 @@ Fixed initial pressure assignments are 30000 Pa (WV6.2) and 50000 Pa (WV7.3),
 overridable with `--wv62-pressure` and `--wv73-pressure`. These are clear-sky
 peak approximations, not transmission-based heights. `--uncertainty` is a
 **provisional standard deviation in K** (default 6 K); DART stores its square.
-The per-cycle cloud-dependent error updater is a separate, not-yet-implemented
-step. Converted files are therefore not final cloud-error-model inputs.
+The per-cycle cloud-dependent error updater is implemented as `observations update-errors`
+and a mandatory pre-filter hook when enabled; converted files still carry only
+provisional preparation uncertainties until priors exist.
 
 Use the DART `feature/seviri-wv-da` WRF/RTTOV build recipe, which now also builds
 `convert_from_wrf_ensembly`. Set `directories.dart_bin` to that retained `bin/`
 directory while leaving `dart_root` as the source root. The standalone
 `operations to-obs-seq --dart-path` command also accepts a retained build root
-containing `bin/`. This path option currently locates observation converters;
-it does not change the filter's working-directory/deployment setup.
+containing `bin/`. This path also selects retained filter/diagnostic binaries and places the filter
+runtime in the experiment work/dart directory.
 
 SEVIRI export requires `MSG_3_SEVIRI_TB` or `MSG_4_SEVIRI_TB`, pressure in Pa,
 positive BT uncertainty, and matching platform/satellite/sensor/channel and
@@ -848,8 +849,7 @@ files during parallel cycle preparation. DART CSV storage grows beyond the old
 
 Synthetic checks covered native values/times/indices, missing-time and units
 rejection, existing stride thinning, MSG-3/4 channel metadata, Pa/K/K-squared
-units, DART read/write preservation and 10001-row export. The real reader and
-optional Satpy installation still require validation when native files arrive;
+units, DART read/write preservation and 10001-row export. Real MSG-3 files and Satpy 0.60.0 were read successfully on 18 November 2026;
 no real satellite files were downloaded or observation experiment commands run
 as part of these checks.
 
@@ -858,3 +858,11 @@ With cloud-dependent SEVIRI errors enabled, `prepare-cycles` also preserves
 priors exist, `observations update-errors --cycle N` evaluates the ensemble and
 writes variances. The same update runs automatically before `ensemble filter`.
 See [the SEVIRI interface](seviri-wv-interface.md) for units and rerun guarantees.
+
+
+Native-image selection can additionally use `observations.geometry_file`,
+`max_terrain_height_m`, and `nearest_source_per_cycle`; see the configuration
+reference. These support a static grid reference, terrain QC and one actual-time
+nearest multichannel scan per analysis, without superobbing or reprojection.
+The `boundary_width` and boundary-error options now apply in database ingestion;
+the final analysis window is retained even beyond the model integration end.

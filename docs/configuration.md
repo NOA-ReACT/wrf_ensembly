@@ -894,3 +894,30 @@ Cycling also requires `dart_namelist.filter_nml.output_members = true` and an
 `setup-dart` sets both `ens_size` and `num_output_state_members` to the configured
 ensemble size. Filter completion requires every listed member posterior to exist
 before ENSEMBLY records success; mean-only output cannot feed member analysis.
+
+### Native-image observation selection
+
+`observations.geometry_file` optionally names a small read-only WRF geometry
+snapshot (XLAT, XLONG, HGT, Times and original grid attributes), allowing
+observation preparation before model initial conditions exist. It is never a
+model IC. When absent, the existing first-member wrfinput lookup is used.
+
+The database ingestion path honors `boundary_width` in projected WRF grid steps.
+`boundary_error_width` defines a linear standard-deviation ramp from the original
+model boundary: factor = 1 + (boundary_error_factor - 1) * max(1 - d/width, 0).
+A boundary exclusion wider than the ramp leaves all retained errors unchanged.
+These settings are applied once when trimming raw converted files; do not then
+run the legacy DART boundary preprocessing on those same observations.
+
+`observations.max_terrain_height_m` is an optional per-instrument.quantity map.
+WRF HGT is interpolated bilinearly to observation locations; higher/missing
+terrain is flagged bad QC for matching pairs. Values are preserved for inspection.
+
+`observations.nearest_source_per_cycle` optionally lists instruments for which
+only one source image is assimilated at each cycle. After quality/spatial
+selection, the source with the smallest median absolute acquisition-time offset
+is kept jointly across all its quantities. Ties use source path order. Other
+good observations receive the validation hold-out flag. This occurs per cycle,
+not by averaging pixels or interpolating images in time; spatial thinning remains
+independent. Cycle summaries apply the same source selection as prepare-cycles.
+Temporal ingestion includes the last analysis window beyond the model end.

@@ -11,6 +11,11 @@ import pyarrow as pa
 from wrf_ensembly import external, wrf
 from wrf_ensembly import observations as obs
 from wrf_ensembly.config import Config
+from wrf_ensembly.observations.selection import (
+    domain_policy,
+    terrain_screen,
+    nearest_sources,
+)
 from wrf_ensembly.console import logger
 from wrf_ensembly.cycling import CycleInformation, cycles_to_dataframe
 from wrf_ensembly.experiment.paths import ExperimentPaths
@@ -197,7 +202,9 @@ class ExperimentObservations:
                 ]
 
         # Find wrfinput file
-        if not self.cfg.data.per_member_meteorology:
+        if self.cfg.observations.geometry_file is not None:
+            wrfinput_path = self.cfg.observations.geometry_file
+        elif not self.cfg.data.per_member_meteorology:
             wrfinput_path = self.paths.data_icbc / "wrfinput_d01_cycle_0"
         else:
             wrfinput_path = (
@@ -211,15 +218,26 @@ class ExperimentObservations:
         # Trim file into experiment time and space bounds
         transformer = wrf.get_wrf_proj_transformer(self.cfg.domain_control)
         start_time, end_time = wrf.get_temporal_domain_bounds(self.cycles)
+        half_window = pd.Timedelta(
+            minutes=self.cfg.assimilation.half_window_length_minutes
+        )
+        start_time = min(start_time, min(c.end - half_window for c in self.cycles))
+        end_time = max(end_time, max(c.end + half_window for c in self.cycles))
         x_min, x_max, y_min, y_max = wrf.get_spatial_domain_bounds(wrfinput_path)
 
         df = obs.utils.project_locations_to_wrf(df, transformer)
         df = df[(df["time"] >= start_time) & (df["time"] <= end_time)]
-        df["in_domain"] = (
-            (df["x"] >= x_min)
-            & (df["x"] <= x_max)
-            & (df["y"] >= y_min)
-            & (df["y"] <= y_max)
+        df["in_domain"], error_factors = domain_policy(
+            df["x"].to_numpy(),
+            df["y"].to_numpy(),
+            (x_min, x_max, y_min, y_max),
+            self.cfg.domain_control.xy_resolution[0] * 1000,
+            self.cfg.domain_control.xy_resolution[1] * 1000,
+            self.cfg.observations,
+        )
+        df["value_uncertainty"] *= error_factors
+        df = terrain_screen(
+            df, wrfinput_path, self.cfg.observations.max_terrain_height_m
         )
 
         # For spatial filtering, we must make sure that the final array has no NaNs after
@@ -1036,6 +1054,16 @@ class ExperimentObservations:
 
         result["total"] = result["total"].astype(int)
         result["to_assimilate"] = result["to_assimilate"].astype(int)
+        if self.cfg.observations.nearest_source_per_cycle:
+            # Mirror actual source selection rather than counting every image.
+            for cycle in cycles:
+                selected = self.get_observations_for_cycle(cycle)
+                count = (
+                    int(((selected.qc_flag == 0) & selected.value.notna()).sum())
+                    if selected is not None
+                    else 0
+                )
+                result.loc[result.cycle_index == cycle.index, "to_assimilate"] = count
         return result
 
     def get_cycle_file_info(self, cycle: CycleInformation) -> pd.DataFrame:
@@ -1106,6 +1134,19 @@ class ExperimentObservations:
                         str(cycle.end),
                     ],
                 ).fetchdf()
+        if self.cfg.observations.nearest_source_per_cycle:
+            selected = self.get_observations_for_cycle(cycle)
+            result["assimilated"] = 0
+            if selected is not None:
+                good = selected[(selected.qc_flag == 0) & selected.value.notna()]
+                for (filename, instrument), group in good.groupby(
+                    ["orig_filename", "instrument"]
+                ):
+                    result.loc[
+                        (result.orig_filename == filename)
+                        & (result.instrument == instrument),
+                        "assimilated",
+                    ] = len(group)
         return result
 
     def get_observations_for_cycle(
@@ -1167,6 +1208,10 @@ class ExperimentObservations:
         # Ensure observation error is never negative
         negative_error = observations["value_uncertainty"] < 0
         observations.loc[negative_error, "value_uncertainty"] = 0
+
+        observations = nearest_sources(
+            observations, cycle.end, self.cfg.observations.nearest_source_per_cycle
+        )
 
         logger.info(f"Got {len(observations)} observations for cycle {cycle.index}")
 
