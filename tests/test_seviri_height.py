@@ -169,11 +169,12 @@ def hook_fixture(tmp_path, monkeypatch, bad=False):
                     "cloud_transmission",
                 ],
             ).to_csv(cwd / "seviri_transmission.csv", index=False)
-        elif len(command) > 1 and command[1] == "patch-height":
+        elif len(command) > 1 and command[1] in ("patch-height", "patch"):
             rows = np.loadtxt(command[4])
             patched = initial.copy()
             patched["variance"] = rows[:, 1]
-            patched["vertical"] = rows[:, 2]
+            if command[1] == "patch-height":
+                patched["vertical"] = rows[:, 2]
             frames[str(command[3])] = patched
             Path(command[3]).write_text(patched.to_csv(index=False))
 

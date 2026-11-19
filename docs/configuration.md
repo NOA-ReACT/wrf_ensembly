@@ -868,6 +868,23 @@ This configuration sets up a dust assimilation experiment with 20 ensemble membe
 
 ### SEVIRI cloud-dependent errors
 
+`observations.seviri_errors.diagnostic_workers` (positive integer, default 1)
+controls concurrent **member** diagnostic tasks. Each member runs clear then
+all-sky serially in separate directories; the all-sky call also provides the
+transmission-height diagnostics. Worker count is capped by members, parent CPU
+affinity and the node-local Slurm task/CPU budget. Child programs receive
+OMP/MKL/OpenBLAS/BLIS/NumExpr thread limits of 1, without mutating the parent
+environment. Python netCDF prior validation remains outside the worker threads.
+Outputs are reduced in ensemble-member order; no sequence is published until
+all workers and native read-back checks pass. JSON provenance records requested
+and effective concurrency, per-member elapsed time and thread limits.
+
+The diagnostic worker count is independent of `assimilation.filter_mpi_tasks`.
+Allocate enough CPUs and memory for the diagnostics and later MPI filter;
+run the coordinating CLI directly in the batch allocation rather than binding
+it to a single CPU in a one-task step. Use one CPU per MPI rank and the site's
+physical-core placement option when requesting physical-core execution.
+
 The optional `observations.seviri_errors.flow_dependent_pressure` (default false)
 uses the same all-sky calls to export RTTOV13 gas and cloud-only level-to-space
 extinction transmissions. ENSEMBLY multiplies them, interpolates the first

@@ -534,6 +534,10 @@ class SeviriErrorBounds:
 @dataclass
 class SeviriErrorsConfig:
     enabled: bool = False
+    diagnostic_workers: int = 1
+    """Concurrent member diagnostics (each runs clear/all-sky sequentially).
+    Capped by member count and visible CPU/Slurm budget. Each child is single-threaded.
+    """
     flow_dependent_pressure: bool = False
     """Assign the highest member gas-plus-cloud transmission=0.5 level in Pa.
     Requires the RTTOV13 transmission diagnostic and native height patch helper.
@@ -550,6 +554,8 @@ class SeviriErrorsConfig:
     def __post_init__(self):
         import math
 
+        if type(self.diagnostic_workers) is not int or self.diagnostic_workers < 1:
+            raise ValueError("SEVIRI diagnostic_workers must be a positive integer")
         if not math.isfinite(self.preparation_sigma) or self.preparation_sigma <= 0:
             raise ValueError("preparation_sigma must be finite and positive")
         if set(self.channels) != {"5", "6"}:

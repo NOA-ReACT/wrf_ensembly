@@ -1,6 +1,7 @@
 """Prior-dependent WV errors; original observations remain the source on every run."""
 
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -64,13 +65,44 @@ def cloud_errors(observed, clear, cloudy, channels, cfg, base_variance):
     return impact, sigma**2
 
 
+SINGLE_THREAD_ENV = {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "BLIS_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+    "VECLIB_MAXIMUM_THREADS": "1",
+    "OMP_DYNAMIC": "FALSE",
+    "OMP_MAX_ACTIVE_LEVELS": "1",
+}
+
+
+def diagnostic_worker_count(requested, members):
+    """Respect the parent process affinity and the node-local Slurm budget."""
+    try:
+        available = len(os.sched_getaffinity(0))
+    except AttributeError:
+        available = os.cpu_count() or 1
+    if "SLURM_NTASKS" in os.environ:
+        slots = int(os.environ["SLURM_NTASKS"]) * int(
+            os.environ.get("SLURM_CPUS_PER_TASK", "1")
+        )
+        nodes = int(os.environ.get("SLURM_JOB_NUM_NODES", "1"))
+        available = min(available, max(1, slots // nodes))
+    return max(1, min(requested, members, available))
+
+
 def _run(command, cwd):
     result = subprocess.run(
-        [str(x) for x in command], cwd=cwd, capture_output=True, text=True
+        [str(x) for x in command],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **SINGLE_THREAD_ENV},
     )
     if result.returncode:
         raise RuntimeError(
-            f"SEVIRI error diagnostic failed: {command}\n{result.stdout[-4000:]}\n{result.stderr[-2000:]}"
+            f"SEVIRI error diagnostic failed in {cwd}: {command}\n{result.stdout[-4000:]}\n{result.stderr[-2000:]}"
         )
 
 
@@ -209,9 +241,13 @@ def update_errors(exp, cycle_index: int):
             "sat_az",
             "sat_ze",
         ]
-        predictions = {False: [], True: []}
-        height_pressures = []
-        for member, prior in enumerate(priors):
+        workers = diagnostic_worker_count(cfg.diagnostic_workers, len(priors))
+
+        def diagnose_member(item):
+            member, prior = item
+            member_started = time.perf_counter()
+            predictions = {}
+            pressure = None
             for cloudy in (False, True):
                 run = work / f"member_{member:03d}_{'all' if cloudy else 'clear'}"
                 run.mkdir()
@@ -258,18 +294,36 @@ def update_errors(exp, cycle_index: int):
                     raise ValueError(
                         f"Invalid RTTOV truth/QC for member {member}, cloudy={cloudy}"
                     )
-                predictions[cloudy].append(result.truth.to_numpy())
+                predictions[cloudy] = result.truth.to_numpy()
                 if assign_pressure and cloudy:
                     path = run / "seviri_transmission.csv"
                     if not path.is_file():
                         raise RuntimeError(
                             "RTTOV did not export transmission diagnostics; rebuild DART"
                         )
-                    height_pressures.append(
-                        member_pressures(pd.read_csv(path), original)
-                    )
+                    pressure = member_pressures(pd.read_csv(path), original)
                     # Keep compact per-member heights, not all raw level profiles.
                     path.unlink()
+            return predictions, pressure, time.perf_counter() - member_started
+
+        # Threads orchestrate independent external programs; no worker reads
+        # netCDF through Python. All prior validation above is serial because
+        # common netCDF/HDF5 builds are not thread-safe. Ordered map keeps the
+        # ensemble member axis deterministic, regardless of completion order.
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            results = list(executor.map(diagnose_member, enumerate(priors)))
+        predictions = {
+            cloudy: [result[0][cloudy] for result in results]
+            for cloudy in (False, True)
+        }
+        height_pressures = [result[1] for result in results] if assign_pressure else []
+        provenance["diagnostic_execution"] = {
+            "requested_workers": cfg.diagnostic_workers,
+            "effective_workers": workers,
+            "thread_limits": SINGLE_THREAD_ENV,
+            "member_elapsed_seconds": [result[2] for result in results],
+            "calls_per_member": 2,
+        }
         impact, variance = cloud_errors(
             original.observed.to_numpy(),
             predictions[False],
