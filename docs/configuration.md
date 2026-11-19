@@ -869,6 +869,18 @@ This configuration sets up a dust assimilation experiment with 20 ensemble membe
 ### SEVIRI cloud-dependent errors
 
 `observations.seviri_errors.enabled` enables original-cycle preservation and the
+optional `observations.seviri_errors.flow_dependent_pressure` (default false)
+uses the same all-sky calls to export RTTOV13 gas and cloud-only level-to-space
+extinction transmissions. ENSEMBLY multiplies them, interpolates the first
+downward 0.5 crossing linearly in ln(p), and selects the minimum member pressure
+(highest level). The native editor updates both variance and pressure in Pa.
+This requires the updated DART diagnostic/helper build, pressure-coordinate
+base observations, clouds enabled and aerosols disabled. Missing, invalid or
+unbracketed profiles abort before replacing the consumable sequence; there is
+no fallback to fixed pressure. Diagnostic CSVs retain member and final pressures.
+Raw transmission profiles are temporary; no extra RTTOV/Jacobian call is added.
+
+`observations.seviri_errors.enabled` enables original-cycle preservation and the
 mandatory pre-filter error update. `preparation_sigma` (K) must match conversion
 uncertainty. `channels."5"` and `channels."6"` each accept `minimum`, `maximum`
 and `saturation` in kelvin. See [SEVIRI interface](seviri-wv-interface.md) for the

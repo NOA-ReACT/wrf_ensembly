@@ -534,6 +534,11 @@ class SeviriErrorBounds:
 @dataclass
 class SeviriErrorsConfig:
     enabled: bool = False
+    flow_dependent_pressure: bool = False
+    """Assign the highest member gas-plus-cloud transmission=0.5 level in Pa.
+    Requires the RTTOV13 transmission diagnostic and native height patch helper.
+    Invalid/unbracketed profiles abort before publishing an updated sequence.
+    """
     preparation_sigma: float = 6.0
     channels: dict[str, SeviriErrorBounds] = field(
         default_factory=lambda: {

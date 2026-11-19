@@ -15,6 +15,10 @@ import pandas as pd
 from netCDF4 import Dataset, chartostring
 
 from wrf_ensembly.fortran_namelists import write_namelist
+from wrf_ensembly.observations.seviri_height import (
+    member_pressures,
+    highest_member_pressure,
+)
 
 
 def sha256(path: Path) -> str:
@@ -84,6 +88,7 @@ def update_errors(exp, cycle_index: int):
     """
     started = time.perf_counter()
     cfg = exp.cfg.observations.seviri_errors
+    assign_pressure = cfg.flow_dependent_pressure
     if not cfg.enabled:
         raise ValueError("Enable observations.seviri_errors before updating errors")
     binary_dir = exp.cfg.directories.dart_bin
@@ -124,6 +129,11 @@ def update_errors(exp, cycle_index: int):
     for group in ("model_nml", "obs_def_rttov_nml", "perfect_model_obs_nml"):
         if group not in nml:
             raise ValueError(f"Missing complete dart_namelist.{group}")
+    if assign_pressure and (
+        not nml["obs_def_rttov_nml"].get("add_clouds", True)
+        or nml["obs_def_rttov_nml"].get("add_aerosl", False)
+    ):
+        raise ValueError("Transmission heights require clouds on and aerosols off")
     extras = {}
     for item in exp.cfg.extra_dart_files:
         source = Path(item.source).resolve()
@@ -149,6 +159,12 @@ def update_errors(exp, cycle_index: int):
         "dart_namelist": nml,
         "predictor": "mean_members((abs(all-clear)+abs(observed-clear))/2)",
         "response": "bounded linear sigma; existing preparation multipliers retained",
+        "height_assignment": (
+            "min_members(p at first downward gas*cloud extinction transmission=0.5 crossing); "
+            "linear transmission interpolation in ln(p); no fallback"
+            if assign_pressure
+            else "disabled; original observation pressures retained"
+        ),
     }
     # Same filesystem as output for atomic replacement, removed even on failure.
     with TemporaryDirectory(prefix=f".{stem}-errors-", dir=exp.paths.obs) as temporary:
@@ -171,6 +187,15 @@ def update_errors(exp, cycle_index: int):
         original = _inspect(helper, base, inspect_dir, "original")
         if (original.qc != 0).any():
             raise ValueError("Base contains nonzero QC; prepare good observations only")
+        if assign_pressure:
+            if not {"metadata_key", "which_vert"}.issubset(original.columns):
+                raise ValueError(
+                    "Height assignment requires the updated DART inspection helper"
+                )
+            if not original.which_vert.eq(2).all():
+                raise ValueError(
+                    "Height assignment requires pressure-coordinate base observations"
+                )
         identity = [
             "index",
             "kind",
@@ -185,6 +210,7 @@ def update_errors(exp, cycle_index: int):
             "sat_ze",
         ]
         predictions = {False: [], True: []}
+        height_pressures = []
         for member, prior in enumerate(priors):
             for cloudy in (False, True):
                 run = work / f"member_{member:03d}_{'all' if cloudy else 'clear'}"
@@ -213,6 +239,10 @@ def update_errors(exp, cycle_index: int):
                 local["perfect_model_obs_nml"].pop("async_", None)
                 local["perfect_model_obs_nml"]["async"] = 0
                 local["obs_def_rttov_nml"]["add_clouds"] = cloudy
+                if assign_pressure:
+                    local["obs_def_rttov_nml"]["seviri_transmission_file"] = (
+                        "seviri_transmission.csv" if cloudy else ""
+                    )
                 write_namelist(local, run / "input.nml")
                 _run([pmo], run)
                 result = _inspect(helper, run / "obs_seq.out", run, "truth")
@@ -229,6 +259,17 @@ def update_errors(exp, cycle_index: int):
                         f"Invalid RTTOV truth/QC for member {member}, cloudy={cloudy}"
                     )
                 predictions[cloudy].append(result.truth.to_numpy())
+                if assign_pressure and cloudy:
+                    path = run / "seviri_transmission.csv"
+                    if not path.is_file():
+                        raise RuntimeError(
+                            "RTTOV did not export transmission diagnostics; rebuild DART"
+                        )
+                    height_pressures.append(
+                        member_pressures(pd.read_csv(path), original)
+                    )
+                    # Keep compact per-member heights, not all raw level profiles.
+                    path.unlink()
         impact, variance = cloud_errors(
             original.observed.to_numpy(),
             predictions[False],
@@ -238,16 +279,43 @@ def update_errors(exp, cycle_index: int):
             original.variance.to_numpy(),
         )
         rows = work / "variances.txt"
-        rows.write_text("".join(f"{i+1} {v:.17g}\n" for i, v in enumerate(variance)))
+        pressure = (
+            highest_member_pressure(height_pressures) if assign_pressure else None
+        )
+        if assign_pressure:
+            rows.write_text(
+                "".join(
+                    f"{i + 1} {v:.17g} {p:.17g}\n"
+                    for i, (v, p) in enumerate(zip(variance, pressure))
+                )
+            )
+        else:
+            rows.write_text(
+                "".join(f"{i + 1} {v:.17g}\n" for i, v in enumerate(variance))
+            )
         staged = work / "updated.obs_seq"
-        _run([helper, "patch", base, staged, rows], inspect_dir)
+        _run(
+            [
+                helper,
+                "patch-height" if assign_pressure else "patch",
+                base,
+                staged,
+                rows,
+            ],
+            inspect_dir,
+        )
         checked = _inspect(helper, staged, inspect_dir, "checked")
-        if not original.drop(columns="variance").equals(
-            checked.drop(columns="variance")
-        ):
+        edited = ["variance", "vertical"] if assign_pressure else ["variance"]
+        if not original.drop(columns=edited).equals(checked.drop(columns=edited)):
             raise ValueError("Variance editor changed original observation contents")
         if not np.allclose(checked.variance, variance, rtol=1e-12, atol=0):
             raise ValueError("Variance editor did not preserve calculated variances")
+        if assign_pressure and not np.allclose(
+            checked.vertical, pressure, rtol=1e-12, atol=0
+        ):
+            raise ValueError(
+                "Observation editor did not preserve localization pressures"
+            )
         if sha256(base) != base_hash or any(
             sha256(p) != h for p, h in zip(priors, prior_hashes)
         ):
@@ -257,6 +325,10 @@ def update_errors(exp, cycle_index: int):
         diagnostic = original.copy()
         diagnostic["cloud_impact_K"] = impact
         diagnostic["updated_variance_K2"] = variance
+        if assign_pressure:
+            diagnostic["updated_pressure_Pa"] = pressure
+            for member, values in enumerate(height_pressures):
+                diagnostic[f"pressure_member_{member:03d}_Pa"] = values
         for cloudy, arrays in predictions.items():
             for member, values in enumerate(arrays):
                 diagnostic[f"{'all' if cloudy else 'clear'}_member_{member:03d}_K"] = (
