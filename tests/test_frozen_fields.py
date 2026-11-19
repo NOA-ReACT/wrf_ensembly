@@ -1,0 +1,110 @@
+from copy import deepcopy
+from types import SimpleNamespace
+
+import netCDF4
+import numpy as np
+import pytest
+
+from wrf_ensembly.experiment.frozen_fields import prepare_frozen_fields
+
+
+def inputs(tmp_path):
+    fields = ['QICE', 'QSNOW', 'CLDFRA']
+    table = []
+    for name in fields:
+        table.extend([name, f'QTY_{name}', f'TYPE_{name}',
+                      'NO_COPY_BACK' if name == 'CLDFRA' else 'UPDATE', '999'])
+    cfg = SimpleNamespace(assimilation=SimpleNamespace(
+        frozen_state_variables=['CLDFRA'], state_variables=['QICE', 'QSNOW'],
+        use_inflation=True))
+    nml = {'model_nml': {'wrf_state_variables': table}, 'assim_tools_nml': {},
+           'obs_kind_nml': {'assimilate_these_obs_types': ['MSG_3_SEVIRI_TB']},
+           'filter_nml': {'inf_flavor': [2, 0], 'inf_initial': [1.2, 1.0],
+                          'inf_sd_initial': [0.6, 0.0]}}
+    template = tmp_path / 'prior.nc'
+    with netCDF4.Dataset(template, 'w') as nc:
+        nc.createDimension('x', 2)
+        for name in fields + ['QNSNOW']:
+            nc.createVariable(name, 'f8', ('x',))[:] = [0.1, 0.3]
+    return cfg, nml, template
+
+
+def test_initial_inflation_and_impact_mask(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    before = template.read_bytes()
+    prepare_frozen_fields(cfg, nml, tmp_path, template)
+    for statistic, expected, frozen in [('mean', 1.2, 1), ('sd', 0.6, 0)]:
+        with netCDF4.Dataset(tmp_path / f'input_priorinf_{statistic}.nc') as nc:
+            assert np.all(nc['QSNOW'][:] == expected)
+            assert np.all(nc['CLDFRA'][:] == frozen)
+    assert nml['filter_nml']['inf_initial_from_restart'] == [True, False]
+    assert nml['filter_nml']['inf_sd_initial_from_restart'] == [True, False]
+    assert (tmp_path / 'frozen_obs_impact.txt').read_text() == (
+        'MSG_3_SEVIRI_TB QTY_CLDFRA 0.0\n')
+    assert template.read_bytes() == before
+    assert not list(tmp_path.glob('.frozen-*'))
+
+
+def test_restart_mask_does_not_mutate_archive_and_preserves_active_values(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    archive = tmp_path / 'archive'
+    archive.mkdir()
+    for stat in ['mean', 'sd']:
+        source = archive / f'{stat}.nc'
+        source.write_bytes(template.read_bytes())
+        (tmp_path / f'input_priorinf_{stat}.nc').symlink_to(source)
+    before = {p: p.read_bytes() for p in archive.iterdir()}
+    nml['filter_nml'].update(inf_initial_from_restart=[True, False],
+                             inf_sd_initial_from_restart=[True, False])
+    for _ in range(2):
+        local = deepcopy(nml)
+        prepare_frozen_fields(cfg, local, tmp_path, template)
+        with netCDF4.Dataset(tmp_path / 'input_priorinf_mean.nc') as nc:
+            assert np.allclose(nc['QSNOW'][:], [0.1, 0.3])
+            assert np.all(nc['CLDFRA'][:] == 1)
+        assert not (tmp_path / 'input_priorinf_mean.nc').is_symlink()
+    assert all(p.read_bytes() == data for p, data in before.items())
+
+
+def test_active_copyback_field_cannot_be_frozen(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    nml['model_nml']['wrf_state_variables'][-2] = 'UPDATE'
+    with pytest.raises(ValueError, match='NO_COPY_BACK'):
+        prepare_frozen_fields(cfg, nml, tmp_path, template)
+    assert not list(tmp_path.glob('input_*inf*'))
+
+
+def test_uniform_inflation_rejected(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    nml['filter_nml']['inf_flavor'] = [3, 0]
+    with pytest.raises(ValueError, match='spatial inflation'):
+        prepare_frozen_fields(cfg, nml, tmp_path, template)
+
+
+def test_unused_option_is_noop(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    cfg.assimilation.frozen_state_variables = []
+    before = deepcopy(nml)
+    prepare_frozen_fields(cfg, nml, tmp_path, template)
+    assert nml == before
+
+
+def test_snow_restart_update_preserves_number_and_cloud_fraction(tmp_path):
+    from wrf_ensembly.restart import write_state
+
+    paths = [tmp_path / 'restart.nc', tmp_path / 'analysis.nc']
+    for path in paths:
+        with netCDF4.Dataset(path, 'w') as nc:
+            nc.createDimension('Time', 1)
+            nc.createDimension('DateStrLen', 19)
+            nc.createDimension('x', 2)
+            times = nc.createVariable('Times', 'S1', ('Time', 'DateStrLen'))
+            times[:] = np.array(list('2023-09-03_03:00:00'), dtype='S1')[None, :]
+            for name in ['QSNOW', 'QNSNOW', 'CLDFRA']:
+                nc.createVariable(name, 'f8', ('Time', 'x'))[:] = (
+                    [0.2, 0.3] if path == paths[0] else [0.4, 0.5])
+    with netCDF4.Dataset(paths[0], 'r+') as rst, netCDF4.Dataset(paths[1]) as ana:
+        assert write_state(rst, ana, ['QSNOW']) == ['QSNOW']
+        assert np.allclose(rst['QSNOW'][:], [[0.4, 0.5]])
+        for name in ['QNSNOW', 'CLDFRA']:
+            assert np.allclose(rst[name][:], [[0.2, 0.3]])

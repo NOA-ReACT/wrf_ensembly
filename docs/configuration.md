@@ -218,6 +218,7 @@ use_inflation = false
 |-------|------|-------------|
 | `n_members` | int | **Required.** Number of ensemble members |
 | `state_variables` | [string] | **Required.** Variables to include in the state vector for assimilation. Use `THM`, not `T`: WRF starts from `THM` and ignores changes to `T` |
+| `frozen_state_variables` | [string] | WRF fields supplied to forward operators but excluded from observation increments and inflation. Each needs a five-column WRF state-table entry with `NO_COPY_BACK` and must be absent from `state_variables`. The `ensemble filter` command generates a zero-impact table and masks private inflation input copies (mean 1, SD 0), including the first cycle. Spatial inflation flavors 2/5 and disabled inflation are supported. A custom impact table cannot be combined automatically. Default: empty. |
 | `cycling_mode` | string | `"wrfinput"` or `"restart"`, see [Cycling modes](#cycling-modes). *Default: "wrfinput"* |
 | `cycled_variables` | [string] | Variables to carry forward from the previous cycle. Required (non-empty) with `cycling_mode = "wrfinput"`, ignored with `"restart"` |
 | `keep_restart_files` | bool | With `cycling_mode = "restart"`, keep every cycle's restart files in `scratch/restart` instead of deleting the ones no cycle can be rerun from. *Default: false* |

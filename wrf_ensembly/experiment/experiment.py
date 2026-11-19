@@ -170,7 +170,7 @@ class Experiment:
         for member in self.members:
             member.advanced = False
 
-    def setup_dart(self):
+    def setup_dart(self, frozen_template: Path | None = None):
         """Prepare DART working directory by writing namelist and linking files"""
 
         dart_dir = self.paths.dart_work_dir
@@ -196,6 +196,10 @@ class Experiment:
         dart_namelist = self.inflation.prepare_cycle(
             self.cfg.dart_namelist, self.current_cycle_i
         )
+        if frozen_template is not None:
+            from .frozen_fields import prepare_frozen_fields
+
+            prepare_frozen_fields(self.cfg, dart_namelist, dart_dir, frozen_template)
         dart_namelist["filter_nml"]["ens_size"] = self.cfg.assimilation.n_members
         if not dart_namelist["filter_nml"].get("output_members", True):
             raise ValueError("DART filter_nml.output_members must be true for ENSEMBLY analysis/cycling")
@@ -731,7 +735,12 @@ class Experiment:
             from wrf_ensembly.observations.seviri_errors import update_errors
 
             update_errors(self, self.current_cycle_i)
-        self.setup_dart()
+        self.setup_dart(
+            frozen_template=(
+                self.paths.scratch_forecasts_path(self.current_cycle_i, 0)
+                / f"wrfout_d01_{self.current_cycle.end:%Y-%m-%d_%H:%M:%S}"
+            )
+        )
 
         # Grab observations
         dart_dir = self.paths.dart_work_dir

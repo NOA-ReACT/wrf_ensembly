@@ -319,6 +319,12 @@ class AssimilationConfig:
     state_variables: list[str]
     """Which variables to use in the state vector"""
 
+    frozen_state_variables: list[str] = field(default_factory=list)
+    """WRF fields retained for forward operators but excluded from increments
+    and inflation. Requires NO_COPY_BACK entries in model_nml. Spatial inflation
+    inputs are copied/masked at filter startup; archived files remain unchanged.
+    """
+
     cycling_mode: Literal["wrfinput", "restart"] = "wrfinput"
     """
     How each cycle's initial conditions are built.
