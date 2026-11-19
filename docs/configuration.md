@@ -868,8 +868,7 @@ This configuration sets up a dust assimilation experiment with 20 ensemble membe
 
 ### SEVIRI cloud-dependent errors
 
-`observations.seviri_errors.enabled` enables original-cycle preservation and the
-optional `observations.seviri_errors.flow_dependent_pressure` (default false)
+The optional `observations.seviri_errors.flow_dependent_pressure` (default false)
 uses the same all-sky calls to export RTTOV13 gas and cloud-only level-to-space
 extinction transmissions. ENSEMBLY multiplies them, interpolates the first
 downward 0.5 crossing linearly in ln(p), and selects the minimum member pressure
