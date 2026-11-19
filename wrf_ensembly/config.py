@@ -474,12 +474,18 @@ class SuperObsConfig:
 class ThinningConfig:
     """
     Configuration for thinning one instrument/quantity pair. Observations not kept for
-    DA become validation hold-outs (qc_flag = -1). With both options set, the spatial
-    stride is applied first and `keep_every_n` to what it kept.
+    DA become validation hold-outs (qc_flag = -1). A spatial lattice or geographic
+    distance selection is applied first, then `keep_every_n` to what it kept.
     """
 
     keep_every_n: int = 1
     """Keep every N-th good-QC observation, in time order. 1 keeps all."""
+
+    min_separation_km: float | None = None
+    """WGS84 minimum distance per source image/channel, instead of a native
+    lattice. Retains original pixels in deterministic native-index order.
+    orig_filename must identify independent images.
+    """
 
     hoz_strides: dict[str, int] = field(default_factory=dict)
     """
@@ -494,6 +500,13 @@ class ThinningConfig:
     """Offset of the kept lattice per dimension, in [0, stride). Defaults to 0."""
 
     def __post_init__(self):
+        if self.min_separation_km is not None:
+            import math
+
+            if not math.isfinite(self.min_separation_km) or self.min_separation_km <= 0:
+                raise ValueError("thinning min_separation_km must be finite and positive")
+            if self.hoz_strides or self.hoz_offsets:
+                raise ValueError("Distance thinning and native lattice thinning are alternatives")
         if self.keep_every_n < 1:
             raise ValueError(
                 f"thinning keep_every_n must be >= 1, got {self.keep_every_n}"

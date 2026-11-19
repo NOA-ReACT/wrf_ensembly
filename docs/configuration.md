@@ -346,6 +346,7 @@ Selects the good-QC observations used for DA; the rest become validation hold-ou
 |-------|------|-------------|
 | `keep_every_n` | int | Keep every N-th good-QC observation, in time order. *Default: 1* |
 | `hoz_strides` | dict | Native grid dimension (as in `orig_coords`, `_bin` suffix after superobbing) → stride. Keeps a regular lattice with a minimum spacing of `stride` grid steps. *Default: {}* |
+| `min_separation_km` | float or null | Alternative to native lattice strides: greedy WGS84 geodesic minimum spacing, independently per instrument, quantity and source image (`orig_filename`). Original native indices determine priority; values, locations, uncertainty and time are retained. An ECEF tree shortlists neighbours and exact ellipsoidal distances decide exclusion. Cannot be combined with `hoz_strides`/`hoz_offsets`; optional `keep_every_n` is applied afterward. Source filenames must identify independent images. *Default: null* |
 | `hoz_offsets` | dict | Dimension → lattice offset in `[0, stride)`. *Default: 0* |
 
 ### Temporal Binning

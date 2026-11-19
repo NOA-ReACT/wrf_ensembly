@@ -402,6 +402,69 @@ def stride_thin(df: pd.DataFrame, n: int) -> pd.DataFrame:
     return df
 
 
+def distance_thin(df: pd.DataFrame, min_separation_km: float) -> pd.DataFrame:
+    """Greedy WGS84 thinning per instrument, quantity and independent image.
+
+    ECEF chord queries conservatively shortlist neighbours; exact geodesics
+    decide exclusion. Native indices determine priority. No values are averaged.
+    Bad/invalid observations are untouched; other excluded rows become hold-outs.
+    """
+    from pyproj import Geod, Transformer
+    from scipy.spatial import cKDTree
+
+    if not np.isfinite(min_separation_km) or min_separation_km <= 0:
+        raise ValueError("Minimum thinning separation must be finite and positive")
+    result = df.copy()
+    if result.empty:
+        return result
+    eligible = (
+        result.qc_flag.eq(0)
+        & np.isfinite(result.value)
+        & np.isfinite(result.longitude)
+        & np.isfinite(result.latitude)
+    )
+    if result.loc[eligible, "orig_filename"].isna().any():
+        raise ValueError("Distance thinning requires an independent image filename")
+    if (result.loc[eligible, "latitude"].abs() > 90).any():
+        raise ValueError("Invalid latitude for distance thinning")
+    geod = Geod(ellps="WGS84")
+    ecef = Transformer.from_crs(4979, 4978, always_xy=True)
+    minimum_m = min_separation_km * 1000
+    positions = np.flatnonzero(eligible.to_numpy())
+    candidates = result.iloc[positions].copy()
+    candidates["_thin_position"] = positions
+    keep = np.ones(len(result), dtype=bool)
+    for _, group in candidates.groupby(
+        ["instrument", "quantity", "orig_filename"], sort=True
+    ):
+        coords = group.orig_coords.to_numpy()
+        rows = sorted(
+            range(len(group)), key=lambda i: tuple(int(v) for v in coords[i]["indices"])
+        )
+        group = group.iloc[rows]
+        pos = group["_thin_position"].to_numpy()
+        lon, lat = group.longitude.to_numpy(), group.latitude.to_numpy()
+        xyz = np.column_stack(ecef.transform(lon, lat, np.zeros(len(group))))
+        tree = cKDTree(xyz)
+        blocked = np.zeros(len(group), dtype=bool)
+        for i in range(len(group)):
+            if blocked[i]:
+                keep[pos[i]] = False
+                continue
+            neighbours = np.asarray(tree.query_ball_point(xyz[i], minimum_m), dtype=int)
+            _, _, distance = geod.inv(
+                np.full(len(neighbours), lon[i]),
+                np.full(len(neighbours), lat[i]),
+                lon[neighbours],
+                lat[neighbours],
+            )
+            blocked[neighbours[distance < minimum_m]] = True
+    holdout = eligible.to_numpy() & ~keep
+    result.iloc[np.flatnonzero(holdout), result.columns.get_loc("qc_flag")] = (
+        QC_VALIDATION_HOLDOUT
+    )
+    return result
+
 def spatial_thin(
     df: pd.DataFrame, strides: dict[str, int], offsets: dict[str, int] | None = None
 ) -> pd.DataFrame:

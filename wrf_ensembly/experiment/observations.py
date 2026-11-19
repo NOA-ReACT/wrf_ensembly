@@ -19,7 +19,7 @@ from wrf_ensembly.observations.selection import (
 from wrf_ensembly.console import logger
 from wrf_ensembly.cycling import CycleInformation, cycles_to_dataframe
 from wrf_ensembly.experiment.paths import ExperimentPaths
-from wrf_ensembly.superobs import grid_bin, spatial_thin, stride_thin, time_bin
+from wrf_ensembly.superobs import grid_bin, spatial_thin, stride_thin, time_bin, distance_thin
 
 
 @dataclass
@@ -392,17 +392,20 @@ class ExperimentObservations:
             for iq in thinning_keys:
                 group = df.loc[df["instrument_quantity"] == iq].copy()
                 thin_opts = self.cfg.observations.thinning[iq]
-                before_good = (group["qc_flag"] == 0).sum()
+                before_good = ((group["qc_flag"] == 0) & group["value"].notna()).sum()
                 if thin_opts.hoz_strides:
                     group = spatial_thin(
                         group, thin_opts.hoz_strides, thin_opts.hoz_offsets
                     )
+                if thin_opts.min_separation_km is not None:
+                    group = distance_thin(group, thin_opts.min_separation_km)
                 if thin_opts.keep_every_n > 1:
                     group = stride_thin(group, thin_opts.keep_every_n)
-                after_good = (group["qc_flag"] == 0).sum()
+                after_good = ((group["qc_flag"] == 0) & group["value"].notna()).sum()
                 print(
                     f"{iq}: Thinned to {after_good} DA obs from {before_good} good-QC obs "
                     f"(hoz_strides={thin_opts.hoz_strides}, "
+                    f"min_separation_km={thin_opts.min_separation_km}, "
                     f"keep_every_n={thin_opts.keep_every_n})."
                 )
                 parts.append(group)
