@@ -58,12 +58,40 @@ def prepare_frozen_fields(cfg, namelist, directory: Path, template: Path):
                 use_restart = flags[index]
                 source = target if use_restart else template
                 shutil.copyfile(source, work / name)
-                with netCDF4.Dataset(work / name, "r+") as nc:
+                with (
+                    netCDF4.Dataset(work / name, "r+") as nc,
+                    netCDF4.Dataset(template) as model,
+                ):
                     for variable in entries:
                         if variable not in nc.variables:
-                            raise ValueError(
-                                f"Missing inflation/template field {variable}"
+                            # DART omits NO_COPY_BACK variables from its output,
+                            # including inflation restarts. Restore only frozen
+                            # fields: missing active inflation is still an error.
+                            if not use_restart or variable not in fields:
+                                raise ValueError(
+                                    f"Missing inflation/template field {variable}"
+                                )
+                            if variable not in model.variables:
+                                raise ValueError(f"Missing template field {variable}")
+                            original = model[variable]
+                            for dim, size in zip(original.dimensions, original.shape):
+                                if dim not in nc.dimensions:
+                                    nc.createDimension(dim, size)
+                                elif len(nc.dimensions[dim]) != size:
+                                    raise ValueError(
+                                        f"Inflation/template dimension mismatch for {variable}: {dim}"
+                                    )
+                            attributes = {
+                                key: original.getncattr(key)
+                                for key in original.ncattrs()
+                                if key != "_FillValue"
+                            }
+                            restored = nc.createVariable(
+                                variable, original.datatype, original.dimensions,
+                                fill_value=original.getncattr("_FillValue")
+                                if "_FillValue" in original.ncattrs() else None,
                             )
+                            restored.setncatts(attributes)
                         if not use_restart:
                             nc[variable][:] = filt[option][index]
                     for variable in fields:

@@ -74,6 +74,46 @@ def test_active_copyback_field_cannot_be_frozen(tmp_path):
     assert not list(tmp_path.glob('input_*inf*'))
 
 
+def test_dart_restart_omits_frozen_fields(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    archive = tmp_path / 'archive'
+    archive.mkdir()
+    for stat in ['mean', 'sd']:
+        source = archive / f'{stat}.nc'
+        with netCDF4.Dataset(source, 'w') as nc:
+            nc.createDimension('x', 2)
+            for name in ['QICE', 'QSNOW']:
+                nc.createVariable(name, 'f8', ('x',))[:] = [1.3, 1.7]
+        (tmp_path / f'input_priorinf_{stat}.nc').symlink_to(source)
+    before = {p: p.read_bytes() for p in archive.iterdir()}
+    nml['filter_nml'].update(inf_initial_from_restart=[True, False],
+                             inf_sd_initial_from_restart=[True, False])
+    for _ in range(2):
+        prepare_frozen_fields(cfg, deepcopy(nml), tmp_path, template)
+        for stat, neutral in [('mean', 1), ('sd', 0)]:
+            with netCDF4.Dataset(tmp_path / f'input_priorinf_{stat}.nc') as nc:
+                assert np.array_equal(nc['QSNOW'][:], [1.3, 1.7])
+                assert np.array_equal(nc['QICE'][:], [1.3, 1.7])
+                assert np.all(nc['CLDFRA'][:] == neutral)
+                assert nc['CLDFRA'].dimensions == ('x',)
+    assert all(p.read_bytes() == data for p, data in before.items())
+    assert not list(tmp_path.glob('.frozen-*'))
+
+
+def test_restart_missing_active_inflation_is_rejected(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    for stat in ['mean', 'sd']:
+        with netCDF4.Dataset(tmp_path / f'input_priorinf_{stat}.nc', 'w') as nc:
+            nc.createDimension('x', 2)
+    nml['filter_nml'].update(inf_initial_from_restart=[True, False],
+                             inf_sd_initial_from_restart=[True, False])
+    before = (tmp_path / 'input_priorinf_mean.nc').read_bytes()
+    with pytest.raises(ValueError, match='Missing inflation/template field QICE'):
+        prepare_frozen_fields(cfg, nml, tmp_path, template)
+    assert (tmp_path / 'input_priorinf_mean.nc').read_bytes() == before
+    assert not list(tmp_path.glob('.frozen-*'))
+
+
 def test_uniform_inflation_rejected(tmp_path):
     cfg, nml, template = inputs(tmp_path)
     nml['filter_nml']['inf_flavor'] = [3, 0]
