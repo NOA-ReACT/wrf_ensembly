@@ -97,7 +97,14 @@ def read_obs_seq_nc(path: Path) -> pd.DataFrame:
     result["latitude"] = ds["location"].isel(locdim=1).values
     result["z"] = ds["location"].isel(locdim=2).values
     result["dart_qc"] = ds["qc"].isel(qc_copy=dart_qc_index).values
-    result["timestamp"] = pd.to_datetime(ds["time"].values)
+    # Native DART time has integer-second resolution. Its NetCDF diagnostic
+    # stores fractional days, whose CF decoding can introduce microseconds of
+    # round-off. Restore the native resolution before exact metadata joins.
+    timestamps = pd.to_datetime(ds["time"].values)
+    rounded = timestamps.round("s")
+    if (abs(timestamps - rounded) > pd.Timedelta(microseconds=10)).any():
+        raise ValueError("DART diagnostic timestamps exceed integer-second round-off")
+    result["timestamp"] = rounded
 
     # Observation error is given in variance, convert to stdev
     result["obs_std"] = np.sqrt(result["obs_variance"])

@@ -363,6 +363,30 @@ def write_synthetic(exp):
     retain_prior_stats(exp, 0)
 
 
+def test_netcdf_time_roundoff_preserves_metadata_join(exp):
+    from wrf_ensembly.diagnostics import read_obs_seq_nc
+
+    write_synthetic(exp)
+    path = exp.paths.data_diag / "cycle_0.nc"
+    with xr.open_dataset(path) as source:
+        ds = source.load()
+    expected = ds.time.values.copy()
+    ds["time"] = ds.time + np.timedelta64(1, "us")
+    ds.to_netcdf(path, mode="w")
+    frame = read_obs_seq_nc(path)
+    np.testing.assert_array_equal(frame.timestamp.values, expected)
+    assert set(frame.channel) == {5, 6}
+    assert len(
+        attach_error_predictor(
+            frame, pd.read_csv(exp.paths.obs / "cycle_000.errors.csv")
+        )
+    ) == len(frame)
+    ds["time"] = ds.time + np.timedelta64(1, "ms")
+    ds.to_netcdf(path, mode="w")
+    with pytest.raises(ValueError, match="integer-second"):
+        read_obs_seq_nc(path)
+
+
 def test_synthetic_diagnostic_checkpoint(exp, monkeypatch):
     from cartopy.mpl.geoaxes import GeoAxes
 

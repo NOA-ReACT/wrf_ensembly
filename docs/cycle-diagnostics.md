@@ -91,7 +91,10 @@ O-A, observation-space increments, observation locations and prior/posterior ran
 histograms. Added presentations show assigned error, localization pressure and
 QC distributions/maps, plus cloud-impact-binned statistics. Channel labels use a
 validated one-to-one identity join; ambiguous/missing metadata aborts processing
-rather than pooling channels or assigning labels by row order.
+rather than pooling channels or assigning labels by row order. DART timestamps
+have whole-second resolution; the reader removes up to 10 microseconds of
+NetCDF fractional-day decoding round-off before matching. Larger fractional
+offsets fail explicitly.
 
 Configured state maps show forecast, analysis, and their difference, separately
 for means and SD. Spread panels interpolate on the matching **mean pressure**,
