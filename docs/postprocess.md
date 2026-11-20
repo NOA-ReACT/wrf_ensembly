@@ -377,3 +377,12 @@ The pipeline stops on any processor error. To debug issues:
 The postprocessing commands integrate seamlessly with SLURM through the `slurm postprocess` command, which runs all postprocessing steps as a single job. The SLURM configuration uses the `directives_postprocess` settings for resource allocation.
 
 For more information on SLURM integration, see the [SLURM documentation](usage.md#slurm).
+
+## Automatic cycling checkpoint
+
+With `[diagnostics].enabled=true`, `postprocess run` also generates the required
+[cycle diagnostics](cycle-diagnostics.md). The checkpoint is serialized and
+requires analyzed cycles; the parallel postprocessing examples above apply
+without this automatic publisher. Failed diagnostics prevent scratch cleanup
+and automated continuation. `diagnostics run --cycle N` regenerates plots from
+retained data without advancing the model or running filter.

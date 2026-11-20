@@ -158,6 +158,13 @@ def forecast_vs_analysis(
             forecast_spread_ds = forecast_spread_ds.isel(t=-1)
             analysis_spread_ds = analysis_spread_ds.isel(t=-1)
 
+    if include_spread:
+        forecast_spread_ds = forecast_spread_ds.assign(
+            air_pressure=forecast_mean_ds.air_pressure
+        )
+        analysis_spread_ds = analysis_spread_ds.assign(
+            air_pressure=analysis_mean_ds.air_pressure
+        )
     try:
         for var_cfg in vars_to_plot:
             # Generate mean plots
@@ -287,11 +294,12 @@ def cycle_filter_stats(experiment_path: Path, cycle: int):
     )
 
     # Generate plots per observation type
-    obs_types = df["obs_type"].unique()
+    group_column = "obs_group" if "obs_group" in df else "obs_type"
+    obs_types = df[group_column].unique()
     if len(obs_types) > 1:
         for obs_type in sorted(obs_types):
             logger.info(f"Generating plots for {obs_type}...")
-            subset = df[df["obs_type"] == obs_type].copy()
+            subset = df[df[group_column] == obs_type].copy()
             generate_filter_stats_plots(
                 subset,
                 base_output_dir / obs_type,
@@ -376,10 +384,11 @@ def cycle_consistency(
 
         rows.append(compute_cycle_consistency(df, cycle, "ALL"))
         if per_obs_type:
-            for obs_type in sorted(df["obs_type"].unique()):
+            group_column = "obs_group" if "obs_group" in df else "obs_type"
+            for obs_type in sorted(df[group_column].unique()):
                 rows.append(
                     compute_cycle_consistency(
-                        df[df["obs_type"] == obs_type], cycle, obs_type
+                        df[df[group_column] == obs_type], cycle, obs_type
                     )
                 )
 
@@ -395,9 +404,7 @@ def cycle_consistency(
     table.to_csv(csv_path, index=False)
     logger.info(f"Saved {csv_path}")
 
-    fig = plot_cycle_consistency_timeseries(
-        table, title_suffix=exp.cfg.metadata.name
-    )
+    fig = plot_cycle_consistency_timeseries(table, title_suffix=exp.cfg.metadata.name)
     plot_path = output_dir / "consistency_timeseries.png"
     fig.savefig(plot_path, dpi=150, bbox_inches="tight")
     logger.info(f"Saved {plot_path}")
@@ -542,9 +549,20 @@ def forward_operator_check(experiment_path: Path, cycles: tuple[int, ...]):
     logger.info(f"Saved {plot_path}")
 
     summary = table[table["obs_type"] == "ALL"][
-        ["cycle", "n_dart", "n_matched", "mean_dart_prior", "mean_model_forecast", "slope", "median_ratio", "r"]
+        [
+            "cycle",
+            "n_dart",
+            "n_matched",
+            "mean_dart_prior",
+            "mean_model_forecast",
+            "slope",
+            "median_ratio",
+            "r",
+        ]
     ]
-    for line in summary.to_string(index=False, float_format=lambda x: f"{x:.4g}").splitlines():
+    for line in summary.to_string(
+        index=False, float_format=lambda x: f"{x:.4g}"
+    ).splitlines():
         logger.info(line)
 
 

@@ -42,6 +42,7 @@ class LazyGroup(click.Group):
         "observations": ("wrf_ensembly.commands.observations", "observations_cli"),
         "validation": ("wrf_ensembly.commands.validation", "validation_cli"),
         "plots": ("wrf_ensembly.commands.plots", "plots_cli"),
+        "diagnostics": ("wrf_ensembly.commands.diagnostics", "diagnostics_cli"),
     },
 )
 @click.argument(

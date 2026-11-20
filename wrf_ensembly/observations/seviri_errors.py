@@ -16,6 +16,7 @@ import pandas as pd
 from netCDF4 import Dataset, chartostring
 
 from wrf_ensembly.fortran_namelists import write_namelist
+from wrf_ensembly.stage_timing import stage
 from wrf_ensembly.observations.seviri_height import (
     member_pressures,
     highest_member_pressure,
@@ -280,7 +281,14 @@ def update_errors(exp, cycle_index: int):
                         "seviri_transmission.csv" if cloudy else ""
                     )
                 write_namelist(local, run / "input.nml")
-                _run([pmo], run)
+                with stage(
+                    exp,
+                    "rttov_all_sky" if cloudy else "rttov_clear",
+                    cycle_index,
+                    member=member,
+                    kind="substage",
+                ):
+                    _run([pmo], run)
                 result = _inspect(helper, run / "obs_seq.out", run, "truth")
                 if not original[identity].equals(result[identity]):
                     raise ValueError(
@@ -324,58 +332,64 @@ def update_errors(exp, cycle_index: int):
             "member_elapsed_seconds": [result[2] for result in results],
             "calls_per_member": 2,
         }
-        impact, variance = cloud_errors(
-            original.observed.to_numpy(),
-            predictions[False],
-            predictions[True],
-            original.channel.to_numpy(),
-            cfg,
-            original.variance.to_numpy(),
-        )
-        rows = work / "variances.txt"
-        pressure = (
-            highest_member_pressure(height_pressures) if assign_pressure else None
-        )
-        if assign_pressure:
-            rows.write_text(
-                "".join(
-                    f"{i + 1} {v:.17g} {p:.17g}\n"
-                    for i, (v, p) in enumerate(zip(variance, pressure))
+        with stage(exp, "error_height_calculation", cycle_index):
+            impact, variance = cloud_errors(
+                original.observed.to_numpy(),
+                predictions[False],
+                predictions[True],
+                original.channel.to_numpy(),
+                cfg,
+                original.variance.to_numpy(),
+            )
+            rows = work / "variances.txt"
+            pressure = (
+                highest_member_pressure(height_pressures) if assign_pressure else None
+            )
+            if assign_pressure:
+                rows.write_text(
+                    "".join(
+                        f"{i + 1} {v:.17g} {p:.17g}\n"
+                        for i, (v, p) in enumerate(zip(variance, pressure))
+                    )
                 )
-            )
-        else:
-            rows.write_text(
-                "".join(f"{i + 1} {v:.17g}\n" for i, v in enumerate(variance))
-            )
+            else:
+                rows.write_text(
+                    "".join(f"{i + 1} {v:.17g}\n" for i, v in enumerate(variance))
+                )
         staged = work / "updated.obs_seq"
-        _run(
-            [
-                helper,
-                "patch-height" if assign_pressure else "patch",
-                base,
-                staged,
-                rows,
-            ],
-            inspect_dir,
-        )
-        checked = _inspect(helper, staged, inspect_dir, "checked")
-        edited = ["variance", "vertical"] if assign_pressure else ["variance"]
-        if not original.drop(columns=edited).equals(checked.drop(columns=edited)):
-            raise ValueError("Variance editor changed original observation contents")
-        if not np.allclose(checked.variance, variance, rtol=1e-12, atol=0):
-            raise ValueError("Variance editor did not preserve calculated variances")
-        if assign_pressure and not np.allclose(
-            checked.vertical, pressure, rtol=1e-12, atol=0
-        ):
-            raise ValueError(
-                "Observation editor did not preserve localization pressures"
+        with stage(exp, "error_height_patch_validation", cycle_index):
+            _run(
+                [
+                    helper,
+                    "patch-height" if assign_pressure else "patch",
+                    base,
+                    staged,
+                    rows,
+                ],
+                inspect_dir,
             )
-        if sha256(base) != base_hash or any(
-            sha256(p) != h for p, h in zip(priors, prior_hashes)
-        ):
-            raise RuntimeError(
-                "Original observations or priors changed during diagnostics"
-            )
+            checked = _inspect(helper, staged, inspect_dir, "checked")
+            edited = ["variance", "vertical"] if assign_pressure else ["variance"]
+            if not original.drop(columns=edited).equals(checked.drop(columns=edited)):
+                raise ValueError(
+                    "Variance editor changed original observation contents"
+                )
+            if not np.allclose(checked.variance, variance, rtol=1e-12, atol=0):
+                raise ValueError(
+                    "Variance editor did not preserve calculated variances"
+                )
+            if assign_pressure and not np.allclose(
+                checked.vertical, pressure, rtol=1e-12, atol=0
+            ):
+                raise ValueError(
+                    "Observation editor did not preserve localization pressures"
+                )
+            if sha256(base) != base_hash or any(
+                sha256(p) != h for p, h in zip(priors, prior_hashes)
+            ):
+                raise RuntimeError(
+                    "Original observations or priors changed during diagnostics"
+                )
         diagnostic = original.copy()
         diagnostic["cloud_impact_K"] = impact
         diagnostic["updated_variance_K2"] = variance

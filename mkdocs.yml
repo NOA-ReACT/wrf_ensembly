@@ -36,4 +36,5 @@ nav:
     - Configuration: configuration.md
     - Observations: observations.md
     - Postprocessing: postprocess.md
+    - Cycle Diagnostics: cycle-diagnostics.md
     - WRF-Chem: wrf-chem.md

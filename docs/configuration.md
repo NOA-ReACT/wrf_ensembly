@@ -53,6 +53,7 @@ The configuration file is organized into the following main sections:
 - **[perturbations](#perturbations)** - Initial condition perturbation settings
 - **[segments](#segments)** - Running several cycles as one WRF run (restart mode)
 - **[slurm](#slurm)** - SLURM job configuration
+- **[diagnostics](#diagnostics)** - Automatic cycle checkpoint, retention and timing
 - **[postprocess](#postprocess)** - Post-processing and output settings
 - **[plots](#plots)** - Diagnostic plot configuration
 - **[environment](#environment)** - Environment variables
@@ -953,3 +954,17 @@ good observations receive the validation hold-out flag. This occurs per cycle,
 not by averaging pixels or interpolating images in time; spatial thinning remains
 independent. Cycle summaries apply the same source selection as prepare-cycles.
 Temporal ingestion includes the last analysis window beyond the model end.
+
+## Diagnostics
+
+The optional `[diagnostics]` section enables the automatic SEVIRI cycling
+checkpoint. See [cycle diagnostics](cycle-diagnostics.md) for prerequisites,
+artifact paths, timing semantics and recovery.
+
+| Field | Default | Purpose |
+|---|---|---|
+| `enabled` | `false` | Run required diagnostics after cycle postprocessing; gate cleanup and next-cycle submission |
+| `record_stage_timings` | `false` | Write aggregate command/stage timing JSON |
+| `record_wrf_member_timings` | `false` | Write WRF member durations and resource requests/allocation |
+| `retain_inflated_prior_stats` | `false` | Copy DART preassim mean/SD before reuse of its work directory |
+| `cloud_impact_bin_edges` | `[0, 2, 5, 10]` | Left-closed cloud-impact bins in K, with an additional open-ended final bin |

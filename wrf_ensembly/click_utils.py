@@ -1,4 +1,8 @@
 import datetime
+from contextlib import nullcontext
+import json
+import os
+import tomllib
 import sys
 from functools import wraps
 
@@ -34,7 +38,92 @@ def print_start_end(f):
         start_time = datetime.datetime.now()
         print(f"Starting {cmd_name} at {start_time} with arguments: {cmd_args}")
 
-        result = f(*args, **kwargs)
+        timing = nullcontext()
+        timing_exp = None
+        member = None
+        ctx = click.get_current_context(silent=True)
+        group = ctx.parent.info_name if ctx is not None and ctx.parent else "command"
+        operational = group in (
+            "experiment",
+            "preprocess",
+            "observations",
+            "obs-sequence",
+            "ensemble",
+            "postprocess",
+            "diagnostics",
+        ) and cmd_name not in (
+            "cycle-info",
+            "print-variables-to-keep",
+            "cycle-summary",
+            "info",
+        )
+        if operational and ctx is not None and ctx.obj and "experiment_path" in ctx.obj:
+            path = ctx.obj["experiment_path"]
+            config_path = path / "config.toml"
+            switches = {}
+            for candidate in (config_path, path / "env_config.toml"):
+                if candidate.exists():
+                    switches.update(
+                        tomllib.loads(candidate.read_text()).get("diagnostics", {})
+                    )
+            if config_path.exists() and switches.get("enabled", False):
+                from wrf_ensembly.experiment import Experiment
+                from wrf_ensembly.stage_timing import stage
+                from wrf_ensembly import utils
+
+                exp = Experiment(path)
+                timing_exp = exp
+                cycle = kwargs.get("cycle")
+                if cycle is None and group not in (
+                    "experiment",
+                    "preprocess",
+                    "observations",
+                    "obs-sequence",
+                ):
+                    cycle = exp.current_cycle_i
+                member = kwargs.get("member_i", kwargs.get("member"))
+                timing = stage(
+                    exp, f"{group}.{cmd_name}", cycle, member=member, kind="command"
+                )
+                if (
+                    group == "ensemble"
+                    and cmd_name == "advance-member"
+                    and member is not None
+                ):
+                    directives = (
+                        exp.cfg.slurm.directives.default
+                        | exp.cfg.slurm.directives.advance_model
+                    )
+                    resources = {
+                        "requested_mpi_ranks": int(
+                            kwargs.get("cores") or os.environ.get("SLURM_NTASKS", "1")
+                        ),
+                        "configured_mpi_ranks": int(directives.get("ntasks", 1)),
+                        "requested_cpus_per_task": int(
+                            directives.get("cpus-per-task", 1)
+                        ),
+                        "allocated_ntasks": os.environ.get("SLURM_NTASKS"),
+                        "allocated_nodes": os.environ.get("SLURM_JOB_NUM_NODES"),
+                        "job_id": os.environ.get("SLURM_JOB_ID"),
+                    }
+                    utils.atomic_write_text(
+                        exp.paths.status
+                        / "wrf_resources"
+                        / f"cycle_{cycle:03d}_member_{member:03d}.json",
+                        json.dumps(resources),
+                    )
+        try:
+            with timing:
+                result = f(*args, **kwargs)
+        finally:
+            if (
+                timing_exp is not None
+                and member is None
+                and group in ("ensemble", "postprocess", "diagnostics")
+            ):
+                from wrf_ensembly.stage_timing import export_timings
+
+                export_timings(timing_exp)
 
         end_time = datetime.datetime.now()
         duration = (end_time - start_time).total_seconds() // 60

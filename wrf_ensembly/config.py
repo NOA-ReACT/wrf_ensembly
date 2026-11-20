@@ -504,9 +504,13 @@ class ThinningConfig:
             import math
 
             if not math.isfinite(self.min_separation_km) or self.min_separation_km <= 0:
-                raise ValueError("thinning min_separation_km must be finite and positive")
+                raise ValueError(
+                    "thinning min_separation_km must be finite and positive"
+                )
             if self.hoz_strides or self.hoz_offsets:
-                raise ValueError("Distance thinning and native lattice thinning are alternatives")
+                raise ValueError(
+                    "Distance thinning and native lattice thinning are alternatives"
+                )
         if self.keep_every_n < 1:
             raise ValueError(
                 f"thinning keep_every_n must be >= 1, got {self.keep_every_n}"
@@ -1114,6 +1118,19 @@ class CopyFileConfig:
 
 
 @dataclass
+class DiagnosticsConfig:
+    """Optional cycle diagnostics. Disabled for existing configurations."""
+
+    enabled: bool = False
+    record_stage_timings: bool = False
+    record_wrf_member_timings: bool = False
+    retain_inflated_prior_stats: bool = False
+    cloud_impact_bin_edges: list[float] = field(
+        default_factory=lambda: [0.0, 2.0, 5.0, 10.0]
+    )
+
+
+@dataclass
 class Config(DataClassTOMLMixin):
     class Config(BaseConfig):
         serialization_strategy = {datetime: UTCDatetimeStrategy()}
@@ -1175,6 +1192,8 @@ class Config(DataClassTOMLMixin):
     plots: PlotsConfig = field(default_factory=PlotsConfig)
     """Configuration for diagnostic plots"""
 
+    diagnostics: DiagnosticsConfig = field(default_factory=DiagnosticsConfig)
+
     segments: SegmentsConfig = field(default_factory=SegmentsConfig)
     """Running several cycles as one WRF run, in the `restart` cycling mode"""
 
@@ -1214,6 +1233,41 @@ class Config(DataClassTOMLMixin):
         and logs a warning for likely mistakes.
         """
 
+        edges = self.diagnostics.cloud_impact_bin_edges
+        import math
+
+        if (
+            not edges
+            or edges[0] != 0
+            or any(not math.isfinite(x) for x in edges)
+            or any(a >= b for a, b in zip(edges, edges[1:]))
+        ):
+            raise ValueError(
+                "diagnostics.cloud_impact_bin_edges must start at zero and increase strictly"
+            )
+        if self.diagnostics.enabled:
+            if (
+                not self.postprocess.compute_ensemble_mean
+                or not self.postprocess.compute_ensemble_sd
+            ):
+                raise ValueError(
+                    "Automatic diagnostics require postprocess ensemble mean and SD"
+                )
+            filt = self.dart_namelist.get("filter_nml", {})
+            if not filt.get("compute_posterior", True):
+                raise ValueError("Automatic diagnostics require compute_posterior=true")
+            if int(filt.get("num_output_obs_members", 0)) < self.assimilation.n_members:
+                raise ValueError(
+                    "Rank diagnostics require num_output_obs_members >= n_members"
+                )
+            if self.diagnostics.retain_inflated_prior_stats and (
+                "preassim" not in filt.get("stages_to_write", [])
+                or not filt.get("output_mean", True)
+                or not filt.get("output_sd", True)
+            ):
+                raise ValueError(
+                    "Inflated-prior retention requires preassim stage with output_mean/output_sd"
+                )
         physics = self.wrf_namelist.get("physics", {})
         dynamics = self.wrf_namelist.get("dynamics", {})
         if self.assimilation.cycling_mode == "wrfinput":
@@ -1260,7 +1314,6 @@ class Config(DataClassTOMLMixin):
                     "Use 'THM' instead."
                 )
 
-
     def _check_segments(self) -> None:
         """The parts of `check` for `[segments]`, called only if they are enabled"""
 
@@ -1278,7 +1331,9 @@ class Config(DataClassTOMLMixin):
                 "the same length and output interval"
             )
         if self.time_control.forecast_extension != 0:
-            raise ValueError("time_control.forecast_extension can't be used with segments")
+            raise ValueError(
+                "time_control.forecast_extension can't be used with segments"
+            )
         if segments.expected_walltime_per_sim_hour is None:
             raise ValueError(
                 "segments.expected_walltime_per_sim_hour is needed to size segments "
@@ -1299,7 +1354,9 @@ class Config(DataClassTOMLMixin):
         max_walltime = utils.parse_slurm_time(segments.max_walltime)
         cycle_hours = self.time_control.analysis_interval / 60
         one_cycle = (
-            segments.expected_walltime_per_sim_hour * cycle_hours * segments.safety_factor
+            segments.expected_walltime_per_sim_hour
+            * cycle_hours
+            * segments.safety_factor
         )
         if one_cycle > max_walltime:
             raise ValueError(

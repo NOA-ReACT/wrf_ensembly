@@ -16,6 +16,7 @@ from typing import Any
 import click
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from rich.console import Console
 from rich.progress import Progress, track
 from rich.table import Table
@@ -23,6 +24,7 @@ from rich.table import Table
 from wrf_ensembly import experiment, external, observations, wrf
 from wrf_ensembly.click_utils import GroupWithStartEndPrint, pass_experiment_path
 from wrf_ensembly.console import console, logger
+from wrf_ensembly.stage_timing import stage
 from wrf_ensembly.observations import plotting
 from wrf_ensembly.observations.operations import _build_subtitle
 from wrf_ensembly.observations.plotting import plot_observation_locations_on_map
@@ -276,7 +278,8 @@ def prepare_cycles(
                 )
     for c in cycles:
         # Grab observations from duckDB
-        cycle_obs = exp.obs.get_observations_for_cycle(c)
+        with stage(exp, "observation_selection", c.index):
+            cycle_obs = exp.obs.get_observations_for_cycle(c)
 
         if cycle_obs is None or cycle_obs.empty:
             logger.info(f"No observations found for cycle {c.index}, skipping")
@@ -303,6 +306,8 @@ def prepare_cycles(
                 output_location=output_path,
             )
         )
+
+        commands[-1].timing = (exp, "observation_conversion", c.index)
 
     if skip_dart:
         logger.info("Skipping DART obs_seq conversion as per --skip-dart")

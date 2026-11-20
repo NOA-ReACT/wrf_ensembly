@@ -1,10 +1,10 @@
 # Native SEVIRI WV preparation and prior-dependent errors
 
 SEVIRI conversion retains native WV_062/WV_073 pixels, kelvin brightness
- temperatures, acquisition times, viewing geometry and spacecraft identity.
+temperatures, acquisition times, viewing geometry and spacecraft identity.
 Existing spatial thinning acts on native pixel indices. No WRF-grid averaging
-or transmission-based height assignment is introduced. Default channel
-pressures are 30000/50000 Pa; localization remains DART's responsibility.
+is introduced. Optional flow-dependent transmission heights replace the default
+channel pressures of 30000/50000 Pa; localization remains DART's responsibility.
 
 ## Cycle commands
 
@@ -33,8 +33,9 @@ The updater runs retained `perfect_model_obs` separately for every member and
 clear/all-sky mode. Each run uses an isolated temporary directory, the original
 observation sequence, the same prior and geometry, and identical RTTOV settings
 apart from `add_clouds`. **Only the `truth` copy is used**: synthetic noisy PMO
-observations never replace the actual measurements. The implementation is
-serial over members (2M forward runs); optimize only after benchmarking.
+observations never replace the actual measurements. Members may run concurrently in private directories; clear/all-sky calls within
+each member remain sequential (2M forward runs). The all-sky call supplies the
+optional transmission-height diagnostic as well.
 
 `seviri_obs_errors inspect` reads observations through DART APIs. Its `patch`
 mode changes only positive finite error variances in the original sequence.
@@ -122,3 +123,10 @@ variance-only native roundtrip, reruns, changed priors, invalid parameters,
 missing priors, filter failure propagation and immutable-base protection.
 Real-product metadata/timing, thinning distances, departures, error thresholds,
 localization and the full 15-member MPI cycle remain experiment acceptance checks.
+
+## Automatic retention and plots
+
+The opt-in [cycle diagnostic checkpoint](cycle-diagnostics.md) retains native
+channel metadata, inflated-prior mean/SD and existing member BT equivalents,
+then reuses ENSEMBLY plotting and consistency calculations with separate WV
+channel groups. It also records cycle-stage execution timings.

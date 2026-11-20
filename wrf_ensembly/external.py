@@ -23,6 +23,7 @@ class ExternalProcess:
     log_filename: Optional[str] = None
     stdin: Optional[str] = None
     isolated_work_files: dict[str, str] | None = None
+    timing: tuple[object, str, int | None] | None = None
 
 
 @dataclass
@@ -65,14 +66,22 @@ def run(proc: ExternalProcess):
     logger.debug(f"Running command: {' '.join(command)}")
 
     def execute(cwd):
-        return subprocess.run(
-            command,
-            cwd=cwd,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            input=proc.stdin,
-        )
+        from contextlib import nullcontext
+        from wrf_ensembly.stage_timing import stage
+
+        timing = stage(*proc.timing) if proc.timing else nullcontext()
+        with timing as event:
+            result = subprocess.run(
+                command,
+                cwd=cwd,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                input=proc.stdin,
+            )
+            if event is not None and result.returncode:
+                event["status"] = "failed"
+            return result
 
     if proc.isolated_work_files is None:
         p = execute(proc.cwd)

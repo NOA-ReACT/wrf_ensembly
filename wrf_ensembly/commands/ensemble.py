@@ -441,8 +441,9 @@ def filter(experiment_path: Path):
         logger.error(str(e))
         sys.exit(1)
 
-    if success:
-        logger.info("Filter complete - ready for analysis")
+    if not success:
+        raise click.ClickException("Filter failed; analysis must not proceed")
+    logger.info("Filter complete - ready for analysis")
 
 
 @ensemble_cli.command()

@@ -129,6 +129,17 @@ class XWRFPostProcessor(DataProcessor):
         # Compute more diagnostics and destagger (kept lazy at this point)
         ds = ds.xwrf.postprocess().xwrf.destagger()
 
+        # WRF dry potential temperature: R_d / c_p = 2/7. Derive each
+        # member before ensemble statistics, rather than converting a mean.
+        if keep("air_temperature"):
+            ds["air_temperature"] = ds["air_potential_temperature"] * (
+                ds["air_pressure"] / 100000.0
+            ) ** (2.0 / 7.0)
+            ds["air_temperature"].attrs = {
+                "units": "K",
+                "standard_name": "air_temperature",
+            }
+
         # Filter the lazy dataset before .compute() so that dask never
         # materializes variables we don't need.
         if patterns is not None:

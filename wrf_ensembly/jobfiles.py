@@ -280,7 +280,11 @@ def generate_make_analysis_jobfile(
     cycle_args = {"run_until": run_until} if run_until is not None else {}
     commands = [
         # Moves the experiment from the first to the last cycle of a segment
-        *([_build_command(base_cmd, "finish-segment")] if exp.cfg.segments.enabled else []),
+        *(
+            [_build_command(base_cmd, "finish-segment")]
+            if exp.cfg.segments.enabled
+            else []
+        ),
         f"if [ -f {obs_file} ]; then",
         _build_command(base_cmd, "filter"),
         _build_command(base_cmd, "analysis"),
@@ -299,7 +303,11 @@ def generate_make_analysis_jobfile(
             ]
         )
 
-    if queue_next_cycle and next_cycle < len(exp.cycles):
+    if (
+        queue_next_cycle
+        and not exp.cfg.diagnostics.enabled
+        and next_cycle < len(exp.cycles)
+    ):
         args = ""
         if compute_postprocess:
             args += " --run-postprocess"
@@ -332,6 +340,9 @@ def generate_postprocess_jobfile(
     exp: experiment.Experiment,
     cycle: int,
     clean: bool = False,
+    *,
+    queue_next_cycle: bool = False,
+    run_until: int | None = None,
 ) -> Path:
     """
     Generates a jobfile to run the `postprocessing` steps.
@@ -366,6 +377,19 @@ def generate_postprocess_jobfile(
     # moved on, and `clean` defaults to the current cycle
     if clean:
         commands.append(_build_command(base_cmd, "clean", cycle=cycle))
+    if (
+        queue_next_cycle
+        and cycle + 1 < len(exp.cycles)
+        and (run_until is None or cycle < run_until)
+    ):
+        args = " --run-postprocess"
+        if run_until is not None:
+            args += f" --run-until {run_until}"
+        if clean:
+            args += " --clean-scratch"
+        commands.append(
+            f"{exp.cfg.slurm.command_prefix} wrf-ensembly {exp.paths.experiment_path} slurm run-experiment{args}"
+        )
 
     jobfile.write_text(
         templates.generate(

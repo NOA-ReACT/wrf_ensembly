@@ -30,6 +30,7 @@ from wrf_ensembly import (
 )
 from wrf_ensembly.console import logger
 from wrf_ensembly.fortran_namelists import write_namelist
+from wrf_ensembly.stage_timing import stage
 
 from .dataclasses import MemberStatus
 from .inflation import InflationConfig
@@ -202,11 +203,19 @@ class Experiment:
             prepare_frozen_fields(self.cfg, dart_namelist, dart_dir, frozen_template)
         dart_namelist["filter_nml"]["ens_size"] = self.cfg.assimilation.n_members
         if not dart_namelist["filter_nml"].get("output_members", True):
-            raise ValueError("DART filter_nml.output_members must be true for ENSEMBLY analysis/cycling")
-        if "output" not in dart_namelist["filter_nml"].get("stages_to_write", ["output"]):
-            raise ValueError("DART filter_nml.stages_to_write must include 'output' for cycling")
+            raise ValueError(
+                "DART filter_nml.output_members must be true for ENSEMBLY analysis/cycling"
+            )
+        if "output" not in dart_namelist["filter_nml"].get(
+            "stages_to_write", ["output"]
+        ):
+            raise ValueError(
+                "DART filter_nml.stages_to_write must include 'output' for cycling"
+            )
         # Every member is required by ensemble analysis and the next WRF cycle.
-        dart_namelist["filter_nml"]["num_output_state_members"] = self.cfg.assimilation.n_members
+        dart_namelist["filter_nml"]["num_output_state_members"] = (
+            self.cfg.assimilation.n_members
+        )
         write_namelist(dart_namelist, filter_namelist_path)
 
         # Copy files if defined in config
@@ -217,9 +226,7 @@ class Experiment:
             else:
                 target_path = dart_dir / file_cfg.destination_name
             if not source_path.exists():
-                raise FileNotFoundError(
-                    f"Extra DART file not found at {source_path}"
-                )
+                raise FileNotFoundError(f"Extra DART file not found at {source_path}")
             utils.copy(source_path, target_path)
             logger.info(f"Copied extra DART file from {source_path} to {target_path}")
 
@@ -590,7 +597,16 @@ class Experiment:
 
         start_time = dt.datetime.now()
         with watcher:
-            res = external.runc(cmd, cwd=member_path)
+            with stage(
+                self, "wrf_integration", cycle.index, member=member_idx
+            ) as event:
+                res = external.runc(cmd, cwd=member_path)
+                if event is not None and (
+                    res.returncode
+                    or not rsl_file.is_file()
+                    or "SUCCESS COMPLETE WRF" not in rsl_file.read_text()
+                ):
+                    event["status"] = "failed"
         end_time = dt.datetime.now()
 
         # Check output logs
@@ -734,13 +750,15 @@ class Experiment:
         if self.cfg.observations.seviri_errors.enabled:
             from wrf_ensembly.observations.seviri_errors import update_errors
 
-            update_errors(self, self.current_cycle_i)
-        self.setup_dart(
-            frozen_template=(
-                self.paths.scratch_forecasts_path(self.current_cycle_i, 0)
-                / f"wrfout_d01_{self.current_cycle.end:%Y-%m-%d_%H:%M:%S}"
+            with stage(self, "seviri_error_height_preparation", self.current_cycle_i):
+                update_errors(self, self.current_cycle_i)
+        with stage(self, "dart_setup", self.current_cycle_i):
+            self.setup_dart(
+                frozen_template=(
+                    self.paths.scratch_forecasts_path(self.current_cycle_i, 0)
+                    / f"wrfout_d01_{self.current_cycle.end:%Y-%m-%d_%H:%M:%S}"
+                )
             )
-        )
 
         # Grab observations
         dart_dir = self.paths.dart_work_dir
@@ -771,7 +789,9 @@ class Experiment:
         dart_output_txt.write_text("\n".join(str(post.resolve()) for post in posterior))
         logger.info(f"Wrote {dart_output_txt}")
 
-        self.paths.scratch_dart_path(self.current_cycle_i).mkdir(exist_ok=True, parents=True)
+        self.paths.scratch_dart_path(self.current_cycle_i).mkdir(
+            exist_ok=True, parents=True
+        )
 
         # Link wrfinput, required by filter to read coordinates
         wrfinput_path = dart_dir / "wrfinput_d01"
@@ -801,14 +821,24 @@ class Experiment:
                 str(self.cfg.assimilation.filter_mpi_tasks),
                 filter_exe,
             ]
-        res = external.runc(cmd, dart_dir, log_filename="filter.log")
+        with stage(self, "dart_filter", self.current_cycle_i):
+            res = external.runc(cmd, dart_dir, log_filename="filter.log")
+            if self.cfg.diagnostics.enabled and (
+                res.returncode != 0 or "Finished ... at" not in res.output
+            ):
+                raise RuntimeError(
+                    f"DART filter failed with exit code {res.returncode}"
+                )
         if res.returncode != 0 or "Finished ... at" not in res.output:
             logger.error(f"filter failed with exit code {res.returncode}")
             return False
 
         missing_posteriors = [str(path) for path in posterior if not path.is_file()]
         if missing_posteriors:
-            raise RuntimeError("DART filter did not write required member posteriors: " + ", ".join(missing_posteriors))
+            raise RuntimeError(
+                "DART filter did not write required member posteriors: "
+                + ", ".join(missing_posteriors)
+            )
 
         # Keep obs_seq.final for diagnostics, convert to netcdf
         obs_seq_final = dart_dir / "obs_seq.final"
@@ -817,15 +847,29 @@ class Experiment:
             self.paths.data_diag / f"cycle_{self.current_cycle_i}.obs_seq.final",
         )
         obs_seq_final_nc = self.paths.data_diag / f"cycle_{self.current_cycle_i}.nc"
-        obs_sequence.obs_seq_to_nc(
-            self.cfg.directories.dart_root,
-            obs_seq_final,
-            obs_seq_final_nc,
-            binary_dir=self.cfg.directories.dart_bin,
-        )
+        with stage(self, "observation_diagnostics_conversion", self.current_cycle_i):
+            obs_sequence.obs_seq_to_nc(
+                self.cfg.directories.dart_root,
+                obs_seq_final,
+                obs_seq_final_nc,
+                binary_dir=self.cfg.directories.dart_bin,
+            )
 
         # Stash inflation files so we can use them next cycle
         self.inflation.stash_restart_files(self.current_cycle_i)
+
+        if self.cfg.diagnostics.enabled:
+            from wrf_ensembly.cycle_diagnostics import archive_metadata
+
+            archive_metadata(self, self.current_cycle_i)
+        if (
+            self.cfg.diagnostics.enabled
+            and self.cfg.diagnostics.retain_inflated_prior_stats
+        ):
+            from wrf_ensembly.cycle_diagnostics import retain_prior_stats
+
+            with stage(self, "retain_inflated_prior_stats", self.current_cycle_i):
+                retain_prior_stats(self, self.current_cycle_i)
 
         # Transition state
         self.state_machine.current_cycle.transition(StateTransition.FILTER_COMPLETE)
@@ -959,7 +1003,9 @@ class Experiment:
             return None
         # Segments don't overlap, so only the latest one starting at or before the cycle
         # can cover it. Reading just that one keeps this cheap on shared filesystems.
-        starts = [first for first in self.state.get_segment_starts() if first <= cycle_i]
+        starts = [
+            first for first in self.state.get_segment_starts() if first <= cycle_i
+        ]
         if not starts:
             return None
         plan = self.state.get_segment_plan(starts[-1])
@@ -1026,7 +1072,9 @@ class Experiment:
 
         plan = self.unfinished_segment()
         if plan is None:
-            logger.info("Not at the start of a segment of several cycles, nothing to do")
+            logger.info(
+                "Not at the start of a segment of several cycles, nothing to do"
+            )
             return
 
         n_members = self.cfg.assimilation.n_members
@@ -1041,7 +1089,9 @@ class Experiment:
 
         # The filter would only run at the end, and this cycle's observations would be
         # skipped without a word
-        inside = sorted(i for i in self.observation_cycles() if plan.first <= i < plan.last)
+        inside = sorted(
+            i for i in self.observation_cycles() if plan.first <= i < plan.last
+        )
         if inside:
             raise ExperimentStateError(
                 f"Cycle(s) {', '.join(map(str, inside))} got observations after segment "
@@ -1055,9 +1105,7 @@ class Experiment:
             if machine.current_state != CycleState.CYCLE_COMPLETE:
                 machine.transition(StateTransition.CYCLE_COMPLETE)
         self.current_cycle_i = plan.last
-        self.members = [
-            MemberStatus(i=i, advanced=True) for i in range(n_members)
-        ]
+        self.members = [MemberStatus(i=i, advanced=True) for i in range(n_members)]
         logger.info(f"Finished segment {plan}, now at cycle {plan.last}")
 
     def reset_segment(self, plan: segments.SegmentPlan, jobs: int = 1) -> None:
@@ -1091,7 +1139,9 @@ class Experiment:
                     for f in restart_dir.iterdir():
                         if f.is_file():
                             f.unlink()
-        logger.info(f"Reset the status of {plan} and deleted its output and restart files")
+        logger.info(
+            f"Reset the status of {plan} and deleted its output and restart files"
+        )
 
         self.state.clear_segment_plan(plan.first)
         self.current_cycle_i = plan.first
@@ -1131,9 +1181,7 @@ class Experiment:
             return
 
         with ProcessPoolExecutor(max_workers=jobs) as executor:
-            for _ in executor.map(
-                self._refresh_member_boundaries, range(n_members)
-            ):
+            for _ in executor.map(self._refresh_member_boundaries, range(n_members)):
                 pass
 
     def _refresh_member_boundaries(self, member_i: int) -> None:

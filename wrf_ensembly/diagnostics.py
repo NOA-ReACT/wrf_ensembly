@@ -15,7 +15,10 @@ def _find_copy_indices(
     """Find the index of each field name in the CopyMetaData variable."""
     indices = {}
     for field in fields:
-        indices[field] = (copy_metadata == field).argmax().item()
+        matches = copy_metadata == field
+        if int(matches.sum()) != 1:
+            raise ValueError(f"Missing or duplicate DART diagnostic copy: {field}")
+        indices[field] = matches.argmax().item()
     return indices
 
 
@@ -106,7 +109,13 @@ def read_obs_seq_nc(path: Path) -> pd.DataFrame:
     )
 
     ds.close()
-    return pd.DataFrame(result)
+    frame = pd.DataFrame(result)
+    sidecar = Path(path).with_suffix(".metadata.csv")
+    if sidecar.exists():
+        from wrf_ensembly.seviri_metadata import align_metadata
+
+        frame = align_metadata(frame, pd.read_csv(sidecar))
+    return frame
 
 
 def rank_in_ensemble(
@@ -155,8 +164,19 @@ class RankHistogramAccumulator:
     """
 
     _SUMS = (
-        "n", "innov", "innov2", "n_norm", "norm", "norm2", "total_var", "spread2",
-        "obs", "obs2", "mean", "mean2", "obs_mean",
+        "n",
+        "innov",
+        "innov2",
+        "n_norm",
+        "norm",
+        "norm2",
+        "total_var",
+        "spread2",
+        "obs",
+        "obs2",
+        "mean",
+        "mean2",
+        "obs_mean",
     )
 
     def __init__(self, n_members: int, rng: np.random.Generator | None = None):
@@ -190,11 +210,19 @@ class RankHistogramAccumulator:
         obs = np.asarray(obs, dtype=float)
         ensemble = np.asarray(ensemble, dtype=float)
         if ensemble.shape[1] != self.n_members:
-            raise ValueError(f"Expected {self.n_members} members, got {ensemble.shape[1]}")
+            raise ValueError(
+                f"Expected {self.n_members} members, got {ensemble.shape[1]}"
+            )
         obs_std = np.broadcast_to(np.asarray(obs_std, dtype=float), obs.shape)
-        mean = ensemble.mean(axis=1) if ensemble_mean is None else np.asarray(ensemble_mean, dtype=float)
+        mean = (
+            ensemble.mean(axis=1)
+            if ensemble_mean is None
+            else np.asarray(ensemble_mean, dtype=float)
+        )
         spread = (
-            ensemble.std(axis=1, ddof=1) if ensemble_spread is None else np.asarray(ensemble_spread, dtype=float)
+            ensemble.std(axis=1, ddof=1)
+            if ensemble_spread is None
+            else np.asarray(ensemble_spread, dtype=float)
         )
 
         ranks = rank_in_ensemble(obs, ensemble, obs_std, self.rng)
@@ -227,10 +255,21 @@ class RankHistogramAccumulator:
         n = s["n"]
         nan = float("nan")
         if n == 0:
-            return {"n_obs": 0, "n_ensemble": self.n_members, "frac_below": nan, "frac_above": nan,
-                    "frac_outside_expected": 2 / (self.n_members + 1), "innovation_mean": nan,
-                    "innovation_std": nan, "normalized_innov_mean": nan, "normalized_innov_std": nan,
-                    "correlation": nan, "rmse": nan, "mean_spread": nan, "spread_skill": nan}
+            return {
+                "n_obs": 0,
+                "n_ensemble": self.n_members,
+                "frac_below": nan,
+                "frac_above": nan,
+                "frac_outside_expected": 2 / (self.n_members + 1),
+                "innovation_mean": nan,
+                "innovation_std": nan,
+                "normalized_innov_mean": nan,
+                "normalized_innov_std": nan,
+                "correlation": nan,
+                "rmse": nan,
+                "mean_spread": nan,
+                "spread_skill": nan,
+            }
 
         innov_mean = s["innov"] / n
         rmse = np.sqrt(s["innov2"] / n)
@@ -239,7 +278,11 @@ class RankHistogramAccumulator:
         var_obs = s["obs2"] / n - (s["obs"] / n) ** 2
         var_mean = s["mean2"] / n - (s["mean"] / n) ** 2
         cov = s["obs_mean"] / n - (s["obs"] / n) * (s["mean"] / n)
-        corr = cov / np.sqrt(var_obs * var_mean) if n > 1 and var_obs > 0 and var_mean > 0 else nan
+        corr = (
+            cov / np.sqrt(var_obs * var_mean)
+            if n > 1 and var_obs > 0 and var_mean > 0
+            else nan
+        )
         return {
             "n_obs": int(n),
             "n_ensemble": self.n_members,
@@ -254,7 +297,9 @@ class RankHistogramAccumulator:
             "rmse": float(rmse),
             "mean_spread": float(np.sqrt(s["spread2"] / n)),
             # ~1 when the ensemble spread and the obs error account for the error of the mean
-            "spread_skill": float(np.sqrt(s["total_var"] / n) / rmse) if rmse > 0 else nan,
+            "spread_skill": float(np.sqrt(s["total_var"] / n) / rmse)
+            if rmse > 0
+            else nan,
         }
 
 
@@ -405,24 +450,26 @@ class CycleConsistencyMetrics:
     spread_skill_ratio: float
     """mean((O-B)^2) / mean(sigma_o^2 + prior_spread^2), which is ~1 when the
     assigned observation error and the ensemble spread together explain the
-    innovations. Below 1 means the observation error is over-specified
-    (observations are under-weighted and increments are conservative); above 1
-    means it is under-specified, risking over-fitting. The mean O-B is included,
-    so a bias alone pushes this above 1."""
+    innovations. Values below/above one indicate an excess/deficit in the
+    combined variance budget; this alone cannot attribute the mismatch to
+    observation errors or ensemble spread. Bias also increases this ratio."""
     spread_skill_ratio_debiased: float
     """The same with the cycle's mean O-B removed first, i.e. var(O-B) /
     mean(sigma_o^2 + prior_spread^2). When this is ~1 but `spread_skill_ratio` is
-    not, the error budget is fine and the excess is a bias the filter cannot
-    explain with random errors."""
+    not, a substantial part of the excess is associated with departure bias."""
 
     sigma_o_desroziers: float
     """Desroziers estimate of the observation error, sqrt(E[d_a . d_b]). Compare
-    against `mean_sigma_o`: a large gap means the assigned error should move
-    toward this value."""
+    against `mean_sigma_o` as a consistency indicator. Its assumptions need
+    particular care with nonlinear, localized and QC-selected observations."""
     sigma_b_desroziers: float
     """Desroziers estimate of the background error in observation space,
-    sqrt(E[(A-B) . d_b]). Compare against `mean_prior_spread`: an estimate well
-    above the spread means the ensemble is under-dispersive (more inflation)."""
+    sqrt(E[(A-B) . d_b]). Compare against `mean_prior_spread` as a consistency
+    indicator, rather than an automatic inflation-tuning prescription."""
+
+    desroziers_observation_cross_moment: float = float("nan")
+    desroziers_background_cross_moment: float = float("nan")
+    desroziers_nonnegative: bool = False
 
 
 def compute_cycle_consistency(
@@ -509,7 +556,7 @@ def compute_cycle_consistency(
     # Desroziers: E[d_a . d_b] estimates the observation error variance, and
     # E[(A-B) . d_b] the background error variance, both in observation space
     def _sqrt_or_nan(var: float) -> float:
-        return float(np.sqrt(max(var, 0.0))) if np.isfinite(var) else nan
+        return float(np.sqrt(var)) if np.isfinite(var) and var >= 0 else nan
 
     sigma_o_desroziers = _sqrt_or_nan(_safe_mean(oma * omb))
     sigma_b_desroziers = _sqrt_or_nan(_safe_mean(amb * omb))
@@ -532,6 +579,11 @@ def compute_cycle_consistency(
         mean_prior_spread=_safe_mean(prior_spread),
         spread_skill_ratio=spread_skill_ratio,
         spread_skill_ratio_debiased=spread_skill_ratio_debiased,
+        desroziers_observation_cross_moment=_safe_mean(oma * omb),
+        desroziers_background_cross_moment=_safe_mean(amb * omb),
+        desroziers_nonnegative=bool(
+            _safe_mean(oma * omb) >= 0 and _safe_mean(amb * omb) >= 0
+        ),
         sigma_o_desroziers=sigma_o_desroziers,
         sigma_b_desroziers=sigma_b_desroziers,
     )
@@ -601,9 +653,13 @@ def match_dart_to_db(
             distance_upper_bound=max_distance_deg,
         )
         dist, idx = dist.reshape(len(d), k), idx.reshape(len(d), k)
-        values = np.append(candidates["value"].to_numpy(), np.nan)  # idx == len -> no hit
+        values = np.append(
+            candidates["value"].to_numpy(), np.nan
+        )  # idx == len -> no hit
         obs = d["obs"].to_numpy()[:, None]
-        same = (np.abs(values[idx] - obs) <= 1e-6 * np.maximum(1.0, np.abs(obs))) & np.isfinite(dist)
+        same = (
+            np.abs(values[idx] - obs) <= 1e-6 * np.maximum(1.0, np.abs(obs))
+        ) & np.isfinite(dist)
         hit = same.any(axis=1)
         first = idx[np.arange(len(d)), same.argmax(axis=1)][hit]
         picked = candidates.iloc[first]
@@ -616,7 +672,11 @@ def match_dart_to_db(
         )
 
     if not parts:
-        return dart.iloc[0:0].assign(instrument=[], db_value=[], model_forecast=[]).drop(columns=["_t"])
+        return (
+            dart.iloc[0:0]
+            .assign(instrument=[], db_value=[], model_forecast=[])
+            .drop(columns=["_t"])
+        )
     return pd.concat(parts).drop(columns=["_t"])
 
 
@@ -678,7 +738,9 @@ def compute_forward_operator_metrics(
         mean_dart_prior=_safe_mean(p),
         mean_model_forecast=_safe_mean(m),
         slope=float(np.sum(p * m) / denom) if denom > 0 else nan,
-        median_ratio=float(np.median(p[positive] / m[positive])) if positive.any() else nan,
+        median_ratio=float(np.median(p[positive] / m[positive]))
+        if positive.any()
+        else nan,
         r=_correlation(p, m),
     )
 

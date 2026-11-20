@@ -183,6 +183,11 @@ def run_experiment(
     exp = experiment.Experiment(experiment_path)
     slurm_command = exp.cfg.slurm.sbatch_command
 
+    if exp.cfg.diagnostics.enabled and exp.cfg.segments.enabled:
+        raise click.ClickException(
+            "Automatic diagnostics currently require unsegmented cycles"
+        )
+    run_postprocess = run_postprocess or exp.cfg.diagnostics.enabled
     current_cycle = exp.current_cycle
 
     # Check if the current cycle is the last one and if it's done
@@ -237,7 +242,7 @@ def run_experiment(
     jf = jobfiles.generate_make_analysis_jobfile(
         exp,
         last_cycle_i,
-        queue_next_cycle,
+        queue_next_cycle and not exp.cfg.diagnostics.enabled,
         run_postprocess,
         clean_scratch,
         run_until,
@@ -259,7 +264,11 @@ def run_experiment(
     if run_postprocess:
         if last_cycle_i == current_cycle.index:
             jf = jobfiles.generate_postprocess_jobfile(
-                exp, current_cycle.index, clean_scratch
+                exp,
+                current_cycle.index,
+                clean_scratch,
+                queue_next_cycle=queue_next_cycle and exp.cfg.diagnostics.enabled,
+                run_until=run_until,
             )
         else:
             n_cycles = last_cycle_i - current_cycle.index + 1
