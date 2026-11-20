@@ -219,3 +219,38 @@ def test_bad_height_does_not_replace_existing_observations(tmp_path, monkeypatch
     assert target.read_bytes() == b"preserve previous complete output"
     assert base.read_bytes() == b"immutable observations"
     assert not (exp.paths.obs / "cycle_000.errors.json").exists()
+
+
+def test_patch_identity_allows_coordinate_roundoff_only():
+    original = pd.DataFrame(
+        dict(
+            longitude=[21.123456789],
+            latitude=[37.123456789],
+            observed=[240.0],
+            variance=[36.0],
+            vertical=[30000.0],
+            metadata_key=[1],
+            which_vert=[2],
+        )
+    )
+    checked = original.copy()
+    checked["variance"] = 20.0
+    checked["vertical"] = 20000.0
+    checked["longitude"] += 1e-14
+    checked["latitude"] -= 1e-14
+    seviri_errors.validate_patched_identity(original, checked, ["variance", "vertical"])
+    for column, value in [
+        ("longitude", 21.123456790),
+        ("latitude", np.nan),
+        ("observed", 240.0000000001),
+        ("metadata_key", 2),
+        ("which_vert", 3),
+    ]:
+        bad = checked.copy()
+        bad[column] = value
+        with pytest.raises(ValueError):
+            seviri_errors.validate_patched_identity(
+                original, bad, ["variance", "vertical"]
+            )
+    with pytest.raises(ValueError):
+        seviri_errors.validate_patched_identity(original, checked, ["variance"])

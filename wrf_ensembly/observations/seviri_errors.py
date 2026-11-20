@@ -31,6 +31,30 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def validate_patched_identity(original, checked, edited):
+    """Allow only angular round-off from DART's degree/radian round-trip.
+
+    Values, times, metadata, QC and row order remain exact. Only longitude and
+    latitude receive an absolute 1e-12 degree tolerance, with no relative term.
+    The intended variance/pressure edits are validated separately by the caller.
+    """
+    coordinates = ["longitude", "latitude"]
+    if not original.drop(columns=[*edited, *coordinates]).equals(
+        checked.drop(columns=[*edited, *coordinates])
+    ):
+        raise ValueError("Observation editor changed protected observation contents")
+    for coordinate in coordinates:
+        before, after = original[coordinate].to_numpy(), checked[coordinate].to_numpy()
+        if not (
+            np.isfinite(before).all()
+            and np.isfinite(after).all()
+            and np.allclose(before, after, atol=1e-12, rtol=0)
+        ):
+            raise ValueError(
+                f"Observation editor changed {coordinate} beyond round-off"
+            )
+
+
 def cloud_errors(observed, clear, cloudy, channels, cfg, base_variance):
     """Eq. 2 predictor: absolute values FIRST, then average over members.
 
@@ -370,10 +394,7 @@ def update_errors(exp, cycle_index: int):
             )
             checked = _inspect(helper, staged, inspect_dir, "checked")
             edited = ["variance", "vertical"] if assign_pressure else ["variance"]
-            if not original.drop(columns=edited).equals(checked.drop(columns=edited)):
-                raise ValueError(
-                    "Variance editor changed original observation contents"
-                )
+            validate_patched_identity(original, checked, edited)
             if not np.allclose(checked.variance, variance, rtol=1e-12, atol=0):
                 raise ValueError(
                     "Variance editor did not preserve calculated variances"
