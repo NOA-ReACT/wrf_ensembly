@@ -9,6 +9,7 @@ import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 from wrf_ensembly.console import logger
@@ -60,6 +61,25 @@ def copy(src: Path, dest: Path, ensure_dest_parent_exists=True):
     if ensure_dest_parent_exists:
         dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(src, dest)
+
+
+def copy_replace(src: Path, dest: Path):
+    """Atomically stage a private copy, including over read-only destinations.
+
+    Unlike copying into an existing file, replacement needs directory write
+    access rather than destination write access. Symlinks are replaced rather
+    than followed, protecting shared input files. Source permissions are retained.
+    A failed copy leaves the previous destination unchanged.
+    """
+    src, dest = Path(src), Path(dest)
+    if src.absolute() == dest.absolute():
+        raise shutil.SameFileError(f"Source and destination are identical: {src}")
+    logger.debug(f"Staging {src} to {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".copy-", dir=dest.parent) as directory:
+        staged = Path(directory) / "input"
+        shutil.copy(src, staged)
+        staged.replace(dest)
 
 
 def move(src: Path, dest: Path, ensure_dest_parent_exists=True):

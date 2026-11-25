@@ -756,6 +756,12 @@ Keeping the whole namelist in the config means the experiment does not depend on
 
 Extra files to copy into the DART working directory before running assimilation. Useful for observation error tables, inflation files, or other DART input files.
 
+Each extra file is staged privately and atomically replaces the previous working
+copy. Read-only source permissions are preserved without preventing repeated
+setup. Destination symlinks are replaced rather than followed, so shared source
+files are not overwritten. A failed copy leaves the previous working file intact.
+No chmod or manual deletion of read-only working copies is needed.
+
 ```toml
 [[extra_dart_files]]
 source = "/path/to/obs_error_table.txt"

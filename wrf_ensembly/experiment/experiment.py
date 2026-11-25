@@ -227,7 +227,7 @@ class Experiment:
                 target_path = dart_dir / file_cfg.destination_name
             if not source_path.exists():
                 raise FileNotFoundError(f"Extra DART file not found at {source_path}")
-            utils.copy(source_path, target_path)
+            utils.copy_replace(source_path, target_path)
             logger.info(f"Copied extra DART file from {source_path} to {target_path}")
 
     def _perturbation_worker_args(self) -> dict[str, Any]:
