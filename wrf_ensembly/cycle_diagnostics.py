@@ -20,7 +20,10 @@ from wrf_ensembly.plotting import (
     plot_forecast_vs_analysis,
     _interp_to_pressure_level,
 )
-from wrf_ensembly.seviri_metadata import attach_error_predictor
+from wrf_ensembly.seviri_metadata import (
+    attach_error_predictor,
+    attach_model_cloud_classification,
+)
 from wrf_ensembly.stage_timing import stage, export_timings
 from wrf_ensembly.wrf import get_wrf_cartopy_crs
 
@@ -101,7 +104,20 @@ def observation_products(exp, cycle, output):
         )
     errors_path = exp.paths.obs / f"cycle_{cycle:03d}.errors.csv"
     if seviri:
-        df = attach_error_predictor(df, pd.read_csv(errors_path))
+        errors = pd.read_csv(errors_path)
+        df = attach_error_predictor(df, errors)
+        classified = attach_model_cloud_classification(
+            df,
+            errors,
+            exp.cfg.diagnostics.model_clear_threshold_K,
+            exp.cfg.diagnostics.model_clear_quantile,
+        )
+        if classified is None:
+            (output / "model_cloud_availability.txt").write_text(
+                "Model-only classification unavailable: missing retained member clear/all-sky calculations.\n"
+            )
+        else:
+            df = classified
     group_col = "obs_group" if "obs_group" in df else "obs_type"
     rows = []
     for group, frame in df.groupby(group_col):
@@ -118,6 +134,9 @@ def observation_products(exp, cycle, output):
             )
             for regime, selected in binned.groupby("regime", observed=False):
                 rows.append(metric_row(selected, cycle, group, str(regime)))
+            if "model_cloud_class" in frame:
+                for name, selected in frame.groupby("model_cloud_class"):
+                    rows.append(metric_row(selected, cycle, group, name))
             # Error/height distributions and geographic coverage are lightweight
             # presentations of existing error-model/RTTOV outputs.
             fig, axes = plt.subplots(2, 2, figsize=(11, 8))
@@ -150,14 +169,16 @@ def observation_products(exp, cycle, output):
     table = pd.DataFrame(rows)
     write_csv(table, output / "observation_statistics.csv")
     if seviri:
-        for group, selected in table[table.regime != "all"].groupby("obs_type"):
+        for group, selected in table[table.regime.str.startswith("[")].groupby(
+            "obs_type"
+        ):
             fig, axes = plt.subplots(1, 3, figsize=(14, 4))
             for ax, fields in zip(
                 axes,
                 [
                     ("omb_rms", "oma_rms"),
-                    ("mean_prior_spread", "mean_sigma_o"),
-                    ("spread_skill_ratio", "spread_skill_ratio_debiased"),
+                    ("rms_prior_spread", "rms_sigma_o"),
+                    ("innovation_variance_ratio", "innovation_variance_ratio_centered"),
                 ],
             ):
                 for field in fields:
@@ -169,7 +190,9 @@ def observation_products(exp, cycle, output):
                     )
                 ax.legend(fontsize=7)
                 ax.tick_params(axis="x", labelrotation=30)
-            fig.suptitle(group)
+            fig.suptitle(
+                group + " — cloud-impact selection contains the observation departure"
+            )
             save_figure(
                 fig,
                 output
@@ -177,6 +200,34 @@ def observation_products(exp, cycle, output):
                 / group.replace(" ", "_")
                 / "cloud_impact_statistics.png",
             )
+    for group, selected in table[table.regime.str.startswith("model-")].groupby(
+        "obs_type"
+    ):
+        fig, axes = plt.subplots(2, 3, figsize=(15, 8))
+        for ax, fields in zip(
+            axes.flat,
+            [
+                ("n_total", "n_assim"),
+                ("accepted_fraction",),
+                ("omb_mean", "oma_mean"),
+                ("omb_rms", "oma_rms"),
+                ("rms_sigma_o", "rms_prior_spread"),
+                ("innovation_variance_ratio", "innovation_variance_ratio_centered"),
+            ],
+        ):
+            for field in fields:
+                ax.plot(selected.regime, selected[field], "o-", label=field)
+            ax.legend(fontsize=7)
+        fig.suptitle(
+            group + " — model-only classification; observed clouds may be missing"
+        )
+        save_figure(
+            fig,
+            output
+            / "observations"
+            / group.replace(" ", "_")
+            / "model_cloud_statistics.png",
+        )
     return table
 
 
@@ -232,9 +283,7 @@ def state_products(exp, cycle, output, files):
             suffix = (
                 f"_p{variable.pressure_level:g}hpa"
                 if variable.pressure_level is not None
-                else f"_level{variable.level}"
-                if variable.level is not None
-                else ""
+                else f"_level{variable.level}" if variable.level is not None else ""
             )
             save_figure(
                 fig, output / "state_maps" / f"{variable.name}{suffix}_{kind}.png"
@@ -262,8 +311,8 @@ def inflation_products(exp, cycle, output, pressure):
     if any(v in frozen for v, _ in maps):
         raise ValueError("Inflation map selection includes a frozen variable")
     for variable in ["QVAPOR", "QCLOUD", "QICE", "QSNOW"]:
-        fig, axes = plt.subplots(1, 2, figsize=(10, 6))
-        for ax, stat in zip(axes, ("mean", "sd")):
+        fig, axes = plt.subplots(1, 3, figsize=(14, 6))
+        for ax, stat in zip(axes[:2], ("mean", "sd")):
             data = np.asarray(datasets[stat][variable]).squeeze()
             if data.shape != pressure.shape:
                 raise ValueError(f"Inflation/pressure grid mismatch for {variable}")
@@ -278,24 +327,47 @@ def inflation_products(exp, cycle, output, pressure):
                     "q05": quantiles[0],
                     "median": quantiles[1],
                     "q95": quantiles[2],
-                    "fraction_sd_floor": float(
-                        np.mean(data <= filt["inf_sd_lower_bound"][0] + 1e-6)
-                    )
-                    if stat == "sd"
-                    else np.nan,
-                    "fraction_near_cap": float(
-                        np.mean(data >= 0.99 * filt["inf_upper_bound"][0])
-                    )
-                    if stat == "mean"
-                    else np.nan,
-                    "fraction_deflation": float(np.mean(data < 1))
-                    if stat == "mean"
-                    else np.nan,
+                    "fraction_sd_floor": (
+                        float(np.mean(data <= filt["inf_sd_lower_bound"][0] + 1e-6))
+                        if stat == "sd"
+                        else np.nan
+                    ),
+                    "fraction_near_cap": (
+                        float(np.mean(data >= 0.99 * filt["inf_upper_bound"][0]))
+                        if stat == "mean"
+                        else np.nan
+                    ),
+                    "fraction_deflation": (
+                        float(np.mean(data < 1)) if stat == "mean" else np.nan
+                    ),
                 }
             )
             p = pressure.mean(axis=(1, 2)) / 100
             avg = data.mean(axis=(1, 2))
-            ax.plot(avg, p)
+            quant = np.quantile(data, [0.05, 0.5, 0.95], axis=(1, 2))
+            deflation = (data < 1).mean(axis=(1, 2))
+            ax.plot(avg, p, label="mean")
+            ax.plot(quant[1], p, label="median")
+            ax.fill_betweenx(p, quant[0], quant[2], alpha=0.2, label="5–95%")
+            # DART filter_mod damps the stored variance multiplier linearly.
+            reference = np.nan
+            if stat == "mean" and "inf_initial" in filt and "inf_damping" in filt:
+                reference = 1 + (filt["inf_initial"][0] - 1) * filt["inf_damping"][
+                    0
+                ] ** (cycle + 1)
+                ax.axvline(
+                    reference,
+                    linestyle=":",
+                    color="black",
+                    label="initial-value damping only",
+                )
+            if stat == "mean":
+                axes[2].plot(deflation, p, color="gray")
+                axes[2].set_xlim(0, 1)
+                axes[2].invert_yaxis()
+                axes[2].set_title("Fraction undergoing deflation")
+                axes[2].set_ylabel("Forecast mean pressure (hPa)")
+            ax.legend(fontsize=6)
             ax.invert_yaxis()
             ax.set_title(f"Inflation {stat}")
             ax.set_ylabel("Forecast mean pressure (hPa)")
@@ -306,10 +378,19 @@ def inflation_products(exp, cycle, output, pressure):
                     "level": i,
                     "pressure_hPa": pp,
                     "value": val,
+                    "q05": quant[0, i],
+                    "median": quant[1, i],
+                    "q95": quant[2, i],
+                    "fraction_deflation": deflation[i] if stat == "mean" else np.nan,
+                    "damping_only_reference": reference,
                 }
                 for i, (pp, val) in enumerate(zip(p, avg))
             )
-        fig.suptitle(variable)
+        fig.suptitle(
+            variable + " — damping reference is not evidence of adaptation/convergence",
+            fontsize=10,
+        )
+        fig.subplots_adjust(top=0.88, wspace=0.35)
         save_figure(fig, output / "inflation" / f"{variable}_profiles.png")
     for variable, level in maps:
         fig, axes = plt.subplots(1, 2, figsize=(11, 4))

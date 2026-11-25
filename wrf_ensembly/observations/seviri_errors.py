@@ -81,9 +81,13 @@ def cloud_errors(observed, clear, cloudy, channels, cfg, base_variance):
     for channel in (5, 6):
         selected = np.asarray(channels) == channel
         bounds = cfg.channels[str(channel)]
-        sigma[selected] = bounds.minimum + (
-            bounds.maximum - bounds.minimum
-        ) * np.minimum(impact[selected] / bounds.saturation, 1.0)
+        if bounds.error_curve is None:
+            sigma[selected] = bounds.minimum + (
+                bounds.maximum - bounds.minimum
+            ) * np.minimum(impact[selected] / bounds.saturation, 1.0)
+        else:
+            knots = np.asarray(bounds.error_curve)
+            sigma[selected] = np.interp(impact[selected], knots[:, 0], knots[:, 1])
     if not np.isin(channels, [5, 6]).all():
         raise ValueError("Only SEVIRI WV channels 5 and 6 supported")
     sigma *= np.sqrt(base_variance) / cfg.preparation_sigma

@@ -72,7 +72,6 @@ def _empty_axes_message(ax, message: str) -> None:
     ax.axis("off")
 
 
-
 def _interp_to_pressure_level(
     var: xr.DataArray,
     pressure: xr.DataArray,
@@ -629,7 +628,9 @@ def plot_cycle_consistency_timeseries(
             alpha=0.4,
         )
 
-        (rline,) = ax_ratio.plot(cycles, sub["spread_skill_ratio"], "o-", label=obs_type)
+        (rline,) = ax_ratio.plot(
+            cycles, sub["spread_skill_ratio"], "o-", label=obs_type
+        )
         if "spread_skill_ratio_debiased" in sub:
             ax_ratio.plot(
                 cycles,
@@ -645,11 +646,15 @@ def plot_cycle_consistency_timeseries(
         )
         ax_sigma.plot(
             cycles,
-            sub["mean_sigma_o"],
+            sub["rms_sigma_o"] if "rms_sigma_o" in sub else sub["mean_sigma_o"],
             "s--",
             color=sline.get_color(),
             alpha=0.7,
-            label=f"{obs_type} assigned",
+            label=(
+                f"{obs_type} assigned RMS"
+                if "rms_sigma_o" in sub
+                else f"{obs_type} legacy mean sigma"
+            ),
         )
 
         if "sigma_b_desroziers" in sub:
@@ -658,11 +663,44 @@ def plot_cycle_consistency_timeseries(
             )
             ax_sigma_b.plot(
                 cycles,
-                sub["mean_prior_spread"],
+                (
+                    sub["rms_prior_spread"]
+                    if "rms_prior_spread" in sub
+                    else sub["mean_prior_spread"]
+                ),
                 "s--",
                 color=bline.get_color(),
                 alpha=0.7,
-                label=f"{obs_type} prior spread",
+                label=(
+                    f"{obs_type} prior RMS spread"
+                    if "rms_prior_spread" in sub
+                    else f"{obs_type} legacy mean spread"
+                ),
+            )
+
+        for ax, field in [
+            (ax_sigma, "sigma_o_desroziers_centered"),
+            (ax_sigma_b, "sigma_b_desroziers_centered"),
+        ]:
+            if field in sub:
+                ax.plot(cycles, sub[field], ":", label=f"{obs_type} centered")
+        negative_centered = any(
+            (sub[field] < 0).any()
+            for field in (
+                "desroziers_observation_covariance",
+                "desroziers_background_covariance",
+            )
+            if field in sub
+        )
+        if negative_centered or (
+            "desroziers_nonnegative" in sub and not sub.desroziers_nonnegative.all()
+        ):
+            ax_sigma.text(
+                0.01,
+                0.02,
+                "Negative cross-moments/covariances: sigma undefined",
+                transform=ax_sigma.transAxes,
+                fontsize=7,
             )
 
     ax_rms.set_ylabel("RMS")
@@ -672,12 +710,10 @@ def plot_cycle_consistency_timeseries(
     ax_reduction.set_ylabel("RMS reduction (%)")
     ax_reduction.axhline(0, color="gray", lw=0.6, ls=":")
 
-    ax_ratio.axhline(
-        1.0, color="red", lw=0.8, ls="--", label="consistent (ratio = 1)"
-    )
+    ax_ratio.axhline(1.0, color="red", lw=0.8, ls="--", label="consistent (ratio = 1)")
     ax_ratio.set_ylabel("⟨(O-B)²⟩ / ⟨σ_o² + σ_B²⟩")
     ax_ratio.set_title(
-        "Spread-skill ratio - below 1 over-specifies the observation error, above 1 under-specifies it"
+        "Innovation variance ratio: below 1 excess combined variance; above 1 deficit"
     )
     ax_ratio.grid(True, alpha=0.3)
     ax_ratio.legend(fontsize=8)
@@ -690,7 +726,7 @@ def plot_cycle_consistency_timeseries(
     ax_sigma_b.set_ylabel("σ_B")
     ax_sigma_b.set_xlabel("Cycle")
     ax_sigma_b.set_title(
-        "Desroziers background-error estimate vs the prior spread - above the spread is under-dispersive"
+        "Desroziers background-error estimates vs RMS prior spread (conditional consistency check)"
     )
     ax_sigma_b.grid(True, alpha=0.3)
     ax_sigma_b.legend(fontsize=8)
@@ -726,12 +762,21 @@ def plot_forward_operator_check(
         ok = np.isfinite(sub["prior_mean"]) & np.isfinite(sub["model_forecast"])
         p, m = sub["prior_mean"][ok], sub["model_forecast"][ok]
         slope = np.sum(p * m) / np.sum(m**2) if np.sum(m**2) > 0 else np.nan
-        ax_sc.scatter(m, p, s=3, alpha=0.4, label=f"{obs_type} (slope {slope:.3f}, n = {ok.sum()})")
+        ax_sc.scatter(
+            m,
+            p,
+            s=3,
+            alpha=0.4,
+            label=f"{obs_type} (slope {slope:.3f}, n = {ok.sum()})",
+        )
 
         rows = table[table["obs_type"] == obs_type].sort_values("cycle")
         ax_cyc.plot(rows["cycle"], rows["slope"], "o-", label=obs_type)
 
-    lim = np.nanmax(np.r_[matched["prior_mean"], matched["model_forecast"], 0.0]) * 1.05 or 1.0
+    lim = (
+        np.nanmax(np.r_[matched["prior_mean"], matched["model_forecast"], 0.0]) * 1.05
+        or 1.0
+    )
     ax_sc.plot([0, lim], [0, lim], color="gray", lw=0.8, ls="--", label="1:1")
     ax_sc.set_xlim(min(0.0, np.nanmin(matched["model_forecast"])), lim)
     ax_sc.set_ylim(min(0.0, np.nanmin(matched["prior_mean"])), lim)
@@ -1236,7 +1281,7 @@ def plot_rank_histogram(
             f"\n\nBelow / above the ensemble: "
             f"{diagnostics['frac_below']:.3f} / {diagnostics['frac_above']:.3f}\n"
             f"  (reliable: {diagnostics['frac_outside_expected'] / 2:.3f} each)\n"
-            f"Spread-skill: {diagnostics['spread_skill']:.3f} (reliable: ~1)"
+            f"Combined spread / innovation RMS: {diagnostics['spread_skill']:.3f} (reference: 1)"
         )
     ax2.text(
         0.05,

@@ -70,3 +70,32 @@ def attach_error_predictor(df, errors):
     result = df.copy()
     result["cloud_impact_K"] = right.iloc[order].cloud_impact_K.to_numpy()
     return result
+
+
+def attach_model_cloud_classification(df, errors, threshold=0.2, quantile=0.9):
+    """Model-only classification; does not establish observed clear sky."""
+    right = metadata_frame(errors)
+    keys, candidates = identity(df, channel=True), identity(right, channel=True)
+    if keys.has_duplicates or candidates.has_duplicates:
+        raise ValueError("Ambiguous model-cloud observation identity")
+    order = candidates.get_indexer(keys)
+    if len(df) != len(right) or (order < 0).any():
+        raise ValueError("Model-cloud metadata does not cover final observations")
+    clear = sorted(c for c in right if c.startswith("clear_member_"))
+    cloudy = sorted(c for c in right if c.startswith("all_member_"))
+    if not clear or [c.removeprefix("clear_") for c in clear] != [
+        c.removeprefix("all_") for c in cloudy
+    ]:
+        return None
+    effect = np.abs(
+        right.iloc[order][cloudy].to_numpy(float)
+        - right.iloc[order][clear].to_numpy(float)
+    )
+    if not np.isfinite(effect).all():
+        raise ValueError("Non-finite model cloud effects")
+    result = df.copy()
+    result["model_cloud_effect_K"] = np.quantile(effect, quantile, axis=1)
+    result["model_cloud_class"] = np.where(
+        result.model_cloud_effect_K < threshold, "model-clear", "model-cloudy"
+    )
+    return result

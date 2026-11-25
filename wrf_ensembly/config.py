@@ -536,10 +536,24 @@ class SeviriErrorBounds:
     minimum: float = 2.0
     maximum: float = 6.6
     saturation: float = 10.0
+    error_curve: list[list[float]] | None = None
 
     def __post_init__(self):
         import math
 
+        if self.error_curve is not None:
+            knots = self.error_curve
+            if (
+                len(knots) < 2
+                or any(len(k) != 2 for k in knots)
+                or any(not math.isfinite(v) for k in knots for v in k)
+                or knots[0][0] != 0
+                or any(k[1] <= 0 for k in knots)
+                or any(a[0] >= b[0] for a, b in zip(knots, knots[1:]))
+            ):
+                raise ValueError(
+                    "error_curve requires increasing finite [impact, sigma] knots starting at zero, with positive sigma"
+                )
         if not all(
             math.isfinite(x) for x in (self.minimum, self.maximum, self.saturation)
         ) or not (0 < self.minimum <= self.maximum and self.saturation > 0):
@@ -1125,6 +1139,8 @@ class DiagnosticsConfig:
     record_stage_timings: bool = False
     record_wrf_member_timings: bool = False
     retain_inflated_prior_stats: bool = False
+    model_clear_threshold_K: float = 0.2
+    model_clear_quantile: float = 0.9
     cloud_impact_bin_edges: list[float] = field(
         default_factory=lambda: [0.0, 2.0, 5.0, 10.0]
     )
@@ -1233,8 +1249,17 @@ class Config(DataClassTOMLMixin):
         and logs a warning for likely mistakes.
         """
 
-        edges = self.diagnostics.cloud_impact_bin_edges
         import math
+
+        if (
+            not math.isfinite(self.diagnostics.model_clear_threshold_K)
+            or self.diagnostics.model_clear_threshold_K <= 0
+            or not 0 <= self.diagnostics.model_clear_quantile <= 1
+        ):
+            raise ValueError(
+                "Model-clear threshold must be positive and quantile in [0, 1]"
+            )
+        edges = self.diagnostics.cloud_impact_bin_edges
 
         if (
             not edges

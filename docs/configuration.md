@@ -968,3 +968,31 @@ artifact paths, timing semantics and recovery.
 | `record_wrf_member_timings` | `false` | Write WRF member durations and resource requests/allocation |
 | `retain_inflated_prior_stats` | `false` | Copy DART preassim mean/SD before reuse of its work directory |
 | `cloud_impact_bin_edges` | `[0, 2, 5, 10]` | Left-closed cloud-impact bins in K, with an additional open-ended final bin |
+
+### Optional SEVIRI error curves
+
+Each `[observations.seviri_errors.channels."5"]` / `"6"` block accepts an
+optional `error_curve` list of `[cloud_impact_K, sigma_K]` knots. Without it the
+legacy `minimum`, `maximum`, `saturation` formula is unchanged. With it the curve
+is authoritative and those legacy values do not define the response.
+Interpolation is linear; below/above the endpoints the endpoint sigma is held.
+At least two finite knots are required, with increasing impact starting at zero
+and strictly positive sigma. Existing base-observation error multipliers are
+applied afterward, and reruns still start from the immutable original sequence.
+
+For example, the following candidate lowers zero-impact errors while preserving
+the existing bounded-linear response from 2 K onward:
+
+```toml
+[observations.seviri_errors.channels."5"]
+error_curve = [[0.0, 1.5], [2.0, 2.92], [10.0, 6.6]]
+
+[observations.seviri_errors.channels."6"]
+error_curve = [[0.0, 1.5], [2.0, 3.66], [10.0, 10.3]]
+```
+
+These are experimental candidates, not calibrated errors or new defaults.
+Changing a curve does not automatically invalidate or replace existing prepared
+observations. Invoke the normal error-preparation/filter workflow only when
+ready to use it on the intended prior ensemble. See [cycle diagnostics](cycle-diagnostics.md)
+for model-only cloud classification and offline review/correlation commands.

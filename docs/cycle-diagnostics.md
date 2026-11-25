@@ -149,3 +149,88 @@ PY
 
 Use the ENSEMBLY interpreter/environment. This is a one-time graphics-data
 cache, independent of model, Python-environment and scientific-input storage.
+
+## Variance conventions and retrospective review
+
+New CSV columns distinguish `innovation_variance_ratio = mean(d_b²) /
+mean(sigma_o² + sigma_B²)` from `combined_spread_skill_ratio`, its inverse square
+root. The centered innovation ratio removes the subset's mean O–B first. Below
+one in the former means an excess **combined** variance budget, not a diagnosis
+of which component is wrong. Historical `spread_skill_ratio` and
+`spread_skill_ratio_debiased` columns retain their original innovation-ratio
+meanings for compatibility. Rank plots now label their inverse-square-root
+quantity explicitly.
+
+Desroziers comparisons use `rms_sigma_o` and `rms_prior_spread`, not mean standard
+deviations. Raw cross-moments remain available. New
+`desroziers_observation_covariance` and `desroziers_background_covariance` remove
+subset means, separately within each cycle/channel/regime. Corresponding
+`*_desroziers_centered` standard deviations are undefined for negative
+covariances; signed CSV values are retained. These estimates remain sensitive to
+localization, nonlinearity, QC and sampling; they must not automatically replace
+assigned errors or inflation.
+
+Existing cloud-impact plots now show RMS error/spread and warn that selection
+uses a predictor containing observed departures. An additional
+`model_cloud_statistics.png` per channel shows counts, acceptance, bias, RMS,
+error/spread and innovation ratios. The model-only classification is configured
+by:
+
+```toml
+[diagnostics]
+model_clear_threshold_K = 0.2
+model_clear_quantile = 0.9
+```
+
+A pixel is **model-clear** when the chosen ensemble quantile of
+`abs(BT_all - BT_clear)` is strictly below the threshold. Observed clouds can be
+missing from such a model sample. Missing member calculations produce an
+availability text file rather than an invented classification. Invalid or
+misaligned calculations fail validation.
+
+Inflation profiles retain their mean and add median, 5–95% ranges and
+pressure-dependent deflation fractions. The mean panel also shows the
+hypothetical damping-only reference `1 + (inf_initial - 1) * inf_damping^(cycle+1)`.
+This follows the linear damping of the stored variance multiplier in DART's
+`filter_mod`. It assumes the configured initial value and damping applied at
+every cycle without observation updates; it does not reconstruct restart
+history or establish convergence. Restart-initialized or reconfigured runs may
+not follow this reference.
+
+To regenerate all cycle products and a corrected consistency time series in a
+**new or empty** output directory:
+
+```bash
+wrf-ensembly CASE diagnostics review --first-cycle 8 --last-cycle 15 \
+    --output-dir OUTPUT/review
+```
+
+This command reads retained inputs and writes only to the specified directory.
+Unlike the normal automatic publisher, it does not update completion markers,
+logs, timing records, observation files, inflation restarts or scheduler state.
+Old CSV rows cannot supply corrected RMS values without re-reading the retained
+observation diagnostics. Existing historical products are not rewritten.
+
+## Optional offline correlations
+
+```bash
+wrf-ensembly CASE diagnostics correlations --first-cycle 8 --last-cycle 15 \
+    --distance-edges-km 0,27,54,81,108,162 --output-dir OUTPUT/correlations
+```
+
+This is never run automatically. It produces spatial CSVs and channel-specific
+PNGs, plus colocated interchannel CSVs and per-cycle matrix PNGs. Accepted
+observations only are used. Spatial bins are `(lower, upper]` km; self-pairs and
+cross-cycle pairs are excluded. Neighbor searches keep one point's neighbors in
+memory at a time. Unique unordered spatial pair counts accompany all estimates;
+both orientations enter symmetric spatial statistics. Covariances are centered
+within each cycle/channel/distance-bin pair subset. No pooling of different
+cycles or unsupported independence confidence intervals is performed.
+
+Interchannel pairs require matching satellite, exact observation time and
+coordinates rounded to five decimals, following existing metadata join
+precision. Ambiguous matches fail, and unmatched counts are reported. The
+matrices show only the off-diagonal estimates; they do not pretend to estimate
+the channel variances. Reported products are O–B and O–A **residual** Pearson
+correlations and symmetrized centered Desroziers cross-covariances in K². They
+are not direct measurements of the true observation-error correlations.

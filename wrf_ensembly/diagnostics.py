@@ -304,9 +304,9 @@ class RankHistogramAccumulator:
             "rmse": float(rmse),
             "mean_spread": float(np.sqrt(s["spread2"] / n)),
             # ~1 when the ensemble spread and the obs error account for the error of the mean
-            "spread_skill": float(np.sqrt(s["total_var"] / n) / rmse)
-            if rmse > 0
-            else nan,
+            "spread_skill": (
+                float(np.sqrt(s["total_var"] / n) / rmse) if rmse > 0 else nan
+            ),
         }
 
 
@@ -467,16 +467,25 @@ class CycleConsistencyMetrics:
 
     sigma_o_desroziers: float
     """Desroziers estimate of the observation error, sqrt(E[d_a . d_b]). Compare
-    against `mean_sigma_o` as a consistency indicator. Its assumptions need
+    against `rms_sigma_o` as a consistency indicator. Its assumptions need
     particular care with nonlinear, localized and QC-selected observations."""
     sigma_b_desroziers: float
     """Desroziers estimate of the background error in observation space,
-    sqrt(E[(A-B) . d_b]). Compare against `mean_prior_spread` as a consistency
+    sqrt(E[(A-B) . d_b]). Compare against `rms_prior_spread` as a consistency
     indicator, rather than an automatic inflation-tuning prescription."""
 
     desroziers_observation_cross_moment: float = float("nan")
     desroziers_background_cross_moment: float = float("nan")
     desroziers_nonnegative: bool = False
+    rms_sigma_o: float = float("nan")
+    rms_prior_spread: float = float("nan")
+    innovation_variance_ratio: float = float("nan")
+    innovation_variance_ratio_centered: float = float("nan")
+    combined_spread_skill_ratio: float = float("nan")
+    desroziers_observation_covariance: float = float("nan")
+    desroziers_background_covariance: float = float("nan")
+    sigma_o_desroziers_centered: float = float("nan")
+    sigma_b_desroziers_centered: float = float("nan")
 
 
 def compute_cycle_consistency(
@@ -565,6 +574,10 @@ def compute_cycle_consistency(
     def _sqrt_or_nan(var: float) -> float:
         return float(np.sqrt(var)) if np.isfinite(var) and var >= 0 else nan
 
+    centered_b = omb - _safe_mean(omb)
+    centered_a = oma - _safe_mean(oma)
+    cov_o = _safe_mean(centered_a * centered_b)
+    cov_b = _safe_mean((centered_b - centered_a) * centered_b)
     sigma_o_desroziers = _sqrt_or_nan(_safe_mean(oma * omb))
     sigma_b_desroziers = _sqrt_or_nan(_safe_mean(amb * omb))
 
@@ -582,6 +595,17 @@ def compute_cycle_consistency(
         rms_reduction_pct=rms_reduction_pct,
         r_prior=_correlation(obs, prior_mean),
         r_posterior=_correlation(obs, posterior_mean),
+        rms_sigma_o=_rms(sigma_o),
+        rms_prior_spread=_rms(prior_spread),
+        innovation_variance_ratio=spread_skill_ratio,
+        innovation_variance_ratio_centered=spread_skill_ratio_debiased,
+        combined_spread_skill_ratio=(
+            float(np.sqrt(denominator / mean_omb_sq)) if mean_omb_sq > 0 else nan
+        ),
+        desroziers_observation_covariance=cov_o,
+        desroziers_background_covariance=cov_b,
+        sigma_o_desroziers_centered=_sqrt_or_nan(cov_o),
+        sigma_b_desroziers_centered=_sqrt_or_nan(cov_b),
         mean_sigma_o=_safe_mean(sigma_o),
         mean_prior_spread=_safe_mean(prior_spread),
         spread_skill_ratio=spread_skill_ratio,
@@ -745,9 +769,9 @@ def compute_forward_operator_metrics(
         mean_dart_prior=_safe_mean(p),
         mean_model_forecast=_safe_mean(m),
         slope=float(np.sum(p * m) / denom) if denom > 0 else nan,
-        median_ratio=float(np.median(p[positive] / m[positive]))
-        if positive.any()
-        else nan,
+        median_ratio=(
+            float(np.median(p[positive] / m[positive])) if positive.any() else nan
+        ),
         r=_correlation(p, m),
     )
 
