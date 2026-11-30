@@ -104,6 +104,9 @@ profiles show inflation mean and uncertainty. Inflation maps use grid x/y.
 All configured frozen fields, including forecast-only hydrometeors, are excluded
 from inflation maps, profiles and summaries. Their forecast/analysis state and
 spread plots remain available; frozen fields need not exist in DART inflation outputs.
+Analyzed fields listed in `assimilation.inflation_disabled_state_variables`
+remain in these products: their inflation mean is fixed at 1 and uncertainty
+at 0. These fixed values are intentional, not evidence of failed adaptation.
 
 CSV tables retain signed Desroziers cross moments, per-code QC counts (0–8),
 acceptance fraction, prior/posterior departure bias/RMS, spread, assigned error,

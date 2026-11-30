@@ -100,8 +100,11 @@ def test_dart_restart_omits_frozen_fields(tmp_path):
     assert not list(tmp_path.glob('.frozen-*'))
 
 
-def test_restart_missing_active_inflation_is_rejected(tmp_path):
+@pytest.mark.parametrize('inflation_disabled', [False, True])
+def test_restart_missing_active_inflation_is_rejected(tmp_path, inflation_disabled):
     cfg, nml, template = inputs(tmp_path)
+    if inflation_disabled:
+        cfg.assimilation.inflation_disabled_state_variables = ['QICE']
     for stat in ['mean', 'sd']:
         with netCDF4.Dataset(tmp_path / f'input_priorinf_{stat}.nc', 'w') as nc:
             nc.createDimension('x', 2)
@@ -127,6 +130,72 @@ def test_unused_option_is_noop(tmp_path):
     before = deepcopy(nml)
     prepare_frozen_fields(cfg, nml, tmp_path, template)
     assert nml == before
+
+
+@pytest.mark.parametrize('flavor', [2, 5])
+def test_inflation_disabled_fields_keep_observation_updates(tmp_path, flavor):
+    cfg, nml, template = inputs(tmp_path)
+    cfg.assimilation.frozen_state_variables = []
+    cfg.assimilation.inflation_disabled_state_variables = ['QSNOW']
+    nml['filter_nml']['inf_flavor'] = [flavor, flavor]
+    # Inflation-only controls must preserve an independently configured impact table.
+    nml['assim_tools_nml'] = {
+        'adjust_obs_impact': True, 'obs_impact_filename': 'custom.txt'}
+    before = deepcopy(nml)
+    template_bytes = template.read_bytes()
+    prepare_frozen_fields(cfg, nml, tmp_path, template)
+    assert nml['model_nml'] == before['model_nml']
+    assert nml['assim_tools_nml'] == before['assim_tools_nml']
+    assert cfg.assimilation.state_variables == ['QICE', 'QSNOW']
+    assert not (tmp_path / 'frozen_obs_impact.txt').exists()
+    for side in ['prior', 'post']:
+        for stat, neutral, expected in [('mean', 1, 1.2 if side == 'prior' else 1),
+                                        ('sd', 0, 0.6 if side == 'prior' else 0)]:
+            with netCDF4.Dataset(tmp_path / f'input_{side}inf_{stat}.nc') as nc:
+                assert np.all(nc['QSNOW'][:] == neutral)
+                assert np.all(nc['QICE'][:] == expected)
+    assert template.read_bytes() == template_bytes
+
+
+def test_inflation_disabled_restart_mask_is_repeatable_and_private(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    cfg.assimilation.inflation_disabled_state_variables = ['QSNOW']
+    archive = tmp_path / 'archive'
+    archive.mkdir()
+    for stat in ['mean', 'sd']:
+        source = archive / f'{stat}.nc'
+        source.write_bytes(template.read_bytes())
+        (tmp_path / f'input_priorinf_{stat}.nc').symlink_to(source)
+    original = {p: p.read_bytes() for p in archive.iterdir()}
+    nml['filter_nml'].update(inf_flavor=[5, 0],
+                             inf_initial_from_restart=[True, False],
+                             inf_sd_initial_from_restart=[True, False])
+    for _ in range(2):
+        prepare_frozen_fields(cfg, deepcopy(nml), tmp_path, template)
+        for stat, neutral in [('mean', 1), ('sd', 0)]:
+            with netCDF4.Dataset(tmp_path / f'input_priorinf_{stat}.nc') as nc:
+                assert np.all(nc['QSNOW'][:] == neutral)
+                assert np.all(nc['CLDFRA'][:] == neutral)
+                assert np.array_equal(nc['QICE'][:], [0.1, 0.3])
+        assert 'QTY_QSNOW' not in (tmp_path / 'frozen_obs_impact.txt').read_text()
+    assert all(p.read_bytes() == data for p, data in original.items())
+
+
+@pytest.mark.parametrize('name', ['UNKNOWN', 'CLDFRA'])
+def test_inflation_disabled_field_requires_active_update_entry(tmp_path, name):
+    cfg, nml, template = inputs(tmp_path)
+    cfg.assimilation.inflation_disabled_state_variables = [name]
+    with pytest.raises(ValueError, match='present with UPDATE'):
+        prepare_frozen_fields(cfg, nml, tmp_path, template)
+    assert not list(tmp_path.glob('input_*inf*'))
+
+
+def test_inflation_disabled_field_requires_analysis_copyback(tmp_path):
+    cfg, nml, template = inputs(tmp_path)
+    cfg.assimilation.inflation_disabled_state_variables = ['QSNOW']
+    cfg.assimilation.state_variables.remove('QSNOW')
+    with pytest.raises(ValueError, match='copied into analysis'):
+        prepare_frozen_fields(cfg, nml, tmp_path, template)
 
 
 def test_snow_restart_update_preserves_number_and_cloud_fraction(tmp_path):

@@ -220,6 +220,7 @@ use_inflation = false
 | `n_members` | int | **Required.** Number of ensemble members |
 | `state_variables` | [string] | **Required.** Variables to include in the state vector for assimilation. Use `THM`, not `T`: WRF starts from `THM` and ignores changes to `T` |
 | `frozen_state_variables` | [string] | WRF fields supplied to forward operators but excluded from observation increments and inflation. Each needs a five-column WRF state-table entry with `NO_COPY_BACK` and must be absent from `state_variables`. The `ensemble filter` command generates a zero-impact table and masks private inflation input copies (mean 1, SD 0), including the first cycle. DART inflation outputs omit `NO_COPY_BACK` variables; on later cycles ENSEMBLY restores missing frozen entries from the current forecast schema with neutral mean/SD, preserving all active-field restart values. Missing active inflation entries remain an error. Spatial inflation flavors 2/5 and disabled inflation are supported. A custom impact table cannot be combined automatically. Default: empty. |
+| `inflation_disabled_state_variables` | [string] | Analyzed WRF fields whose inflation is fixed at mean 1 and SD 0, independently of observation updates. Each must remain in `state_variables`, have an `UPDATE` entry in the five-column WRF state table, and not be frozen. The filter masks private inflation inputs on the first and subsequent cycles; other fields and archived restarts are preserved. Observation impact and copy-back are unchanged. Spatial inflation flavors 2/5 and disabled inflation are supported; flavors 3/4 are rejected. Default: empty (existing behavior unchanged). |
 | `cycling_mode` | string | `"wrfinput"` or `"restart"`, see [Cycling modes](#cycling-modes). *Default: "wrfinput"* |
 | `cycled_variables` | [string] | Variables to carry forward from the previous cycle. Required (non-empty) with `cycling_mode = "wrfinput"`, ignored with `"restart"` |
 | `keep_restart_files` | bool | With `cycling_mode = "restart"`, keep every cycle's restart files in `scratch/restart` instead of deleting the ones no cycle can be rerun from. *Default: false* |
@@ -227,6 +228,32 @@ use_inflation = false
 | `filter_mpi_tasks` | int | Number of MPI tasks for DART filter. If != 1, filter runs with MPI. *Default: 1* |
 | `half_window_length_minutes` | int | Half-length of the observation window in minutes. Observations within this window around the analysis time are used. *Default: 30* |
 | `use_inflation` | bool | Whether to manage DART inflation files between cycles (sets `inf_initial_from_restart`/`inf_sd_initial_from_restart` appropriately). You still need to configure inflation in the DART namelist. *Default: false* |
+
+### Disable inflation without disabling assimilation updates
+
+For example, to analyze hydrometeor mixing ratios without inflating them:
+
+```toml
+[assimilation]
+state_variables = ["U", "V", "PH", "THM", "MU", "QVAPOR", "QCLOUD", "QICE", "QSNOW"]
+use_inflation = true
+inflation_disabled_state_variables = ["QCLOUD", "QICE", "QSNOW"]
+```
+
+Keep these variables' DART WRF state-table entries set to `UPDATE`. Do not add
+them to `frozen_state_variables`: that option also disables observation increments
+and requires `NO_COPY_BACK`. The inflation-only list adds no zero-impact entries
+and can coexist with an independently configured observation-impact table when
+no frozen fields are requested. Existing frozen-field restrictions still apply.
+
+On each filter invocation, including cycle 0, private inflation input files are
+initialized or copied from the preceding cycle and the listed fields are set to
+mean 1 and SD 0. DART therefore applies no inflation and does not adapt those
+fields' inflation values. Other fields retain their configured or restarted
+inflation. Missing active variables in a restart remain errors, even when their
+inflation is disabled; only frozen `NO_COPY_BACK` fields may be restored from
+the forecast template. Inflation-only controls do not change the analyzed
+state, forward-operator inputs, state bounds, QCEFF distributions or copy-back.
 
 ### Cycling modes
 

@@ -13,6 +13,15 @@ def make_config(per_member: dict) -> config.Config:
     return cfg
 
 
+def test_inflation_disabled_fields_config_roundtrip():
+    cfg = make_config({})
+    assert cfg.assimilation.inflation_disabled_state_variables == []
+    data = cfg.to_dict()
+    data['assimilation']['inflation_disabled_state_variables'] = ['QCLOUD', 'QICE', 'QSNOW']
+    restored = config.Config.from_dict(data)
+    assert restored.assimilation.inflation_disabled_state_variables == ['QCLOUD', 'QICE', 'QSNOW']
+
+
 @pytest.mark.parametrize("key", ["1", "member_1", "member_01", "member_001"])
 def test_per_member_overrides_accept_index_and_dir_name(key):
     cfg = make_config({key: {"physics": {"mp_physics": 8}}})

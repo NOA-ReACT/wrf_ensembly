@@ -325,6 +325,12 @@ class AssimilationConfig:
     inputs are copied/masked at filter startup; archived files remain unchanged.
     """
 
+    inflation_disabled_state_variables: list[str] = field(default_factory=list)
+    """Analyzed WRF fields whose spatial inflation is fixed at mean 1 and SD 0.
+    Requires UPDATE entries and inclusion in state_variables. Observation updates
+    and copy-back remain enabled; frozen_state_variables is independent.
+    """
+
     cycling_mode: Literal["wrfinput", "restart"] = "wrfinput"
     """
     How each cycle's initial conditions are built.

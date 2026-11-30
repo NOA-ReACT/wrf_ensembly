@@ -1,4 +1,4 @@
-"""Protect forward-only WRF fields with DART impact and inflation inputs."""
+"""Apply independent WRF observation-update and inflation controls."""
 
 from pathlib import Path
 import shutil
@@ -8,13 +8,25 @@ import netCDF4
 
 
 def prepare_frozen_fields(cfg, namelist, directory: Path, template: Path):
+    """Freeze forward-only fields and mask inflation independently for active fields."""
     fields = cfg.assimilation.frozen_state_variables
-    if not fields:
+    inflation_disabled = getattr(
+        cfg.assimilation, "inflation_disabled_state_variables", []
+    )
+    if not fields and not inflation_disabled:
         return
     table = namelist["model_nml"]["wrf_state_variables"]
     if len(table) % 5:
         raise ValueError("Frozen fields require the five-column WRF state table")
     entries = {table[i]: table[i : i + 5] for i in range(0, len(table), 5)}
+    for name in inflation_disabled:
+        if name not in entries or entries[name][3] != "UPDATE":
+            raise ValueError(f"Inflation-disabled field {name} must be present with UPDATE")
+        if name not in cfg.assimilation.state_variables:
+            raise ValueError(f"Inflation-disabled field {name} must be copied into analysis")
+        if name in fields:
+            raise ValueError(f"Inflation-disabled field {name} cannot also be frozen")
+    neutral_fields = set(fields) | set(inflation_disabled)
     quantities = set()
     for name in fields:
         if name not in entries or entries[name][3] != "NO_COPY_BACK":
@@ -26,12 +38,12 @@ def prepare_frozen_fields(cfg, namelist, directory: Path, template: Path):
     if any(e[0] not in fields and e[1] in quantities for e in entries.values()):
         raise ValueError("Frozen and active fields cannot share a DART quantity")
     tools = namelist["assim_tools_nml"]
-    if tools.get("adjust_obs_impact", False):
+    if fields and tools.get("adjust_obs_impact", False):
         raise ValueError("Automatic frozen fields cannot replace a custom impact table")
     kinds = namelist["obs_kind_nml"]
     types = set(kinds.get("assimilate_these_obs_types", []))
     types.update(kinds.get("evaluate_these_obs_types", []))
-    if not types:
+    if fields and not types:
         raise ValueError("Frozen fields require explicit observation types")
     filt = namelist["filter_nml"]
     flavors = filt.get("inf_flavor", [0, 0])
@@ -94,20 +106,21 @@ def prepare_frozen_fields(cfg, namelist, directory: Path, template: Path):
                             restored.setncatts(attributes)
                         if not use_restart:
                             nc[variable][:] = filt[option][index]
-                    for variable in fields:
+                    for variable in neutral_fields:
                         nc[variable][:] = neutral
                 outputs.append(name)
                 flags[index] = True
         for name in outputs:
             (work / name).replace(directory / name)
-    filename = "frozen_obs_impact.txt"
-    (directory / filename).write_text(
-        "".join(
-            f"{kind} {qty} 0.0\n"
-            for kind in sorted(types)
-            for qty in sorted(quantities)
+    if fields:
+        filename = "frozen_obs_impact.txt"
+        (directory / filename).write_text(
+            "".join(
+                f"{kind} {qty} 0.0\n"
+                for kind in sorted(types)
+                for qty in sorted(quantities)
+            )
         )
-    )
-    tools.update(adjust_obs_impact=True, obs_impact_filename=filename)
+        tools.update(adjust_obs_impact=True, obs_impact_filename=filename)
     filt["inf_initial_from_restart"] = mean_restart
     filt["inf_sd_initial_from_restart"] = sd_restart
