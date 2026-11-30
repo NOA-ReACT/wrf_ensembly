@@ -308,9 +308,10 @@ def inflation_products(exp, cycle, output, pressure):
         with xr.open_dataset(path) as ds:
             datasets[stat] = ds.load()
     frozen = set(exp.cfg.assimilation.frozen_state_variables)
-    if any(v in frozen for v, _ in maps):
-        raise ValueError("Inflation map selection includes a frozen variable")
-    for variable in ["QVAPOR", "QCLOUD", "QICE", "QSNOW"]:
+    # Frozen forward-only fields are omitted from DART inflation outputs.
+    # Their forecast state/spread plots remain available independently.
+    maps = [(variable, level) for variable, level in maps if variable not in frozen]
+    for variable in dict.fromkeys(variable for variable, _ in maps):
         fig, axes = plt.subplots(1, 3, figsize=(14, 6))
         for ax, stat in zip(axes[:2], ("mean", "sd")):
             data = np.asarray(datasets[stat][variable]).squeeze()

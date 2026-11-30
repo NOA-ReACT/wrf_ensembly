@@ -101,7 +101,9 @@ for means and SD. Spread panels interpolate on the matching **mean pressure**,
 not the pressure standard deviation. Inflation figures cover QVAPOR at
 300/500/700 hPa, QCLOUD at 700, QICE at 300 and QSNOW at 500 hPa; four vertical
 profiles show inflation mean and uncertainty. Inflation maps use grid x/y.
-Frozen auxiliary fields are excluded from these inflation summaries.
+All configured frozen fields, including forecast-only hydrometeors, are excluded
+from inflation maps, profiles and summaries. Their forecast/analysis state and
+spread plots remain available; frozen fields need not exist in DART inflation outputs.
 
 CSV tables retain signed Desroziers cross moments, per-code QC counts (0–8),
 acceptance fraction, prior/posterior departure bias/RMS, spread, assigned error,

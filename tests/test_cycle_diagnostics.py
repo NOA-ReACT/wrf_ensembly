@@ -411,3 +411,28 @@ def test_synthetic_diagnostic_checkpoint(exp, monkeypatch):
     with pytest.raises(FileNotFoundError):
         run_cycle_diagnostics(exp, 0)
     assert not exp.paths.cycle_marker_path(0, "diagnostics_complete").exists()
+
+
+def test_inflation_products_omit_frozen_hydrometeors(exp, tmp_path):
+    from wrf_ensembly.cycle_diagnostics import inflation_products
+
+    write_synthetic(exp)
+    frozen = ["QCLOUD", "QICE", "QSNOW"]
+    exp.cfg.assimilation.frozen_state_variables.extend(frozen)
+    # Match DART: forward-only fields are absent from inflation restarts.
+    for statistic in ["mean", "sd"]:
+        path = exp.paths.data_inflation / f"cycle_000_output_priorinf_{statistic}.nc"
+        with xr.open_dataset(path) as dataset:
+            active = dataset.drop_vars(frozen).load()
+        active.to_netcdf(path)
+    pressure = np.broadcast_to(
+        np.array([80000., 50000., 20000.])[:, None, None], (3, 3, 4)
+    )
+    output = tmp_path / "frozen_inflation_products"
+    inflation_products(exp, 0, output, pressure)
+    for name in ["inflation_statistics.csv", "inflation_profiles.csv"]:
+        assert set(pd.read_csv(output / name).variable) == {"QVAPOR"}
+    assert (output / "inflation/QVAPOR_profiles.png").is_file()
+    assert not list((output / "inflation").glob("QCLOUD*"))
+    assert not list((output / "inflation").glob("QICE*"))
+    assert not list((output / "inflation").glob("QSNOW*"))
